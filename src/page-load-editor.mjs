@@ -16,6 +16,7 @@ export function pageLoadEditor(service, root, routeFor, propsFor) {
   let disposed = false;
   const host = {
     ...ts.sys,
+    useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
     getCompilationSettings: () => options,
     getCurrentDirectory: () => root,
     getDefaultLibFileName: ts.getDefaultLibFilePath,

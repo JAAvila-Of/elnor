@@ -95,8 +95,7 @@ function project(cell){
   const fixture={root,write,links,undo,skip:undefined,named:cell.named??{},
     file:name=>path.join(root,name),
     // Where every tool is given the project: by its path or the link it was
-    // opened through, by that path in lower case (a terminal or an editor
-    // opened at c:\users\...), and by a UNC path to that.
+    // opened through, by the same path in lower case, and by a UNC path.
     get base(){
       let opened=fixture.opened??root;
       if(cell.openedCase)opened=path.join(path.dirname(opened),path.basename(opened).toLowerCase());

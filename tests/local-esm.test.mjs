@@ -250,15 +250,16 @@ test('preview transport serves relocated ESM assets with JavaScript MIME and exi
 test('the declaration file name rule agrees with TypeScript',t=>{
   const ts=getTs();
   if(typeof ts.isDeclarationFileName!=='function'){skipForEnvironment(t,import.meta.url,`TypeScript ${ts.version} has no isDeclarationFileName to compare with`);return;}
+  const fileUrl=pathname=>new URL(pathname,'file:/').href;
   const names=['x.d.ts','x.d.mts','x.d.cts','x.ts','x.mts','x.cts','x.tsx','x.d.tsx','x.js','x.d.js','x.d.mjs',
     'x.d.css.ts','x.d.a.b.ts','./ui/kinds.d.a.b.ts','x.d.foo.mts','x.d.foo.cts','x.d.json.ts','a.d..ts','x.d.ts.map','x.d.',
     'x.D.TS','x.d.TS','x.D.ts','X.d.Mts','.d.ts','.d.mts','d.ts','.ts','ts','','/','a/.d.ts','x.d.ts/','x.d.ts\\','x.d.ts//','x.d.mts/',
     'dir.d.x/file.ts','dir.d/x.ts','C:\\a.d.b\\x.ts','C:\\a\\x.d.ts','C:\\a.d.b\\x.d.ts\\','C:/a/x.d.css.ts','c:x.d.ts','/a.d.b/x.ts','//server/share.d.x/x.ts',
-    'file:///a.d.b/x.ts','file:///a/x.d.y.ts','../x.d.mts','x.d.d.ts','x.dd.ts','x.d-ts','xd.ts',
+    fileUrl('/a.d.b/x.ts'),fileUrl('/a/x.d.y.ts'),'../x.d.mts','x.d.d.ts','x.dd.ts','x.d-ts','xd.ts',
     // Names that are all root, so have no base name: a UNC server, a URL
     // authority, a drive.
     '//a.d.b.ts','\\\\a.d.b.ts','http://a.d.b.ts','https://h.d.x.ts','file://a.d.b.ts','//a.d.b.ts/','\\\\a.d.b.ts\\','http://a.d.b.ts/',
-    '//srv/a.d.b.ts','\\\\srv\\a.d.b.ts','http://h/a.d.b.ts','file://localhost/c:/a.d.b.ts','file:///c%3a/a.d.b.ts','file:///c:','file:///c:a.d.b.ts',
+    '//srv/a.d.b.ts','\\\\srv\\a.d.b.ts','http://h/a.d.b.ts','file://localhost/c:/a.d.b.ts',fileUrl('/c%3a/a.d.b.ts'),fileUrl('/c:'),fileUrl('/c:a.d.b.ts'),
     '/a.d.b.ts','\\a.d.b.ts','c:a.d.b.ts','c:\\a.d.b.ts','/\\a.d.b.ts','\\/a.d.b.ts','x://a.d.b.ts','a.d.b.ts//'];
   for(const name of names)assert.equal(declarationFileName(name),ts.isDeclarationFileName(name),JSON.stringify(name));
   // The rule packaging applies is TypeScript's own while it has one, and the

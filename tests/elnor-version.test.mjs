@@ -23,7 +23,7 @@ test('the bundled plugin carries the same version',async()=>{
   const {pluginDefine}=await import('../scripts/plugin-define.mjs');
   const bundle=async entry=>(await build({
     absWorkingDir:root,write:false,bundle:true,platform:'node',format:'cjs',target:'node20',external:['typescript'],
-    entryPoints:[entry],define:{'import.meta.url':'"file:///extension/index.cjs"',...pluginDefine(root)},logLevel:'silent',
+    entryPoints:[entry],define:{'import.meta.url':JSON.stringify(new URL('file:/extension/index.cjs').href),...pluginDefine(root)},logLevel:'silent',
   })).outputFiles[0].text;
   const text=await bundle('src/elnor-version.mjs'),version=JSON.parse(read('package.json')).version;
   assert.doesNotMatch(text,/__ELNOR_VERSION__/);

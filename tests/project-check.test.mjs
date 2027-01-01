@@ -282,9 +282,8 @@ test('a path that names a Surface file in another case is reported where it is w
     assert.deepEqual(editor,checked,name);
   }
 });
-// A project given by a path in another case than the disk's (a terminal at
-// c:\users\...): only what a path in the project writes is compared with the
-// disk, never the directories the project was given by.
+// Compare paths written inside the project with the disk. The terminal may
+// have opened the project root with different capitalization.
 test('a project given by a path in another case reports no path in another case',async t=>{
   if(!caseInsensitive()){skipForEnvironment(t,import.meta.url,'the file system heeds case: a path in another case names no project');return;}
   const base=fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()),'elnor-given-case-'));

@@ -33,6 +33,9 @@ function pageProject({directory, segments}, onDependency, capture) {
       capture?.set(file, text);
       sources.set(name, signature(text));
       files.set(logicalKey(file), name);
+      // Editors may keep the opened root (a junction or a Windows short name).
+      // Only map pages discovered under the physical root, never child links.
+      files.set(logicalKey(path.join(directory, name)), name);
       visit(child);
     }
   }

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {getTs} from './typescript.mjs';
-import {logicalKey, sourcePath} from './source-identity.mjs';
+import {logicalKey, openedPath, sourcePath} from './source-identity.mjs';
 import {declaration, loaderOptions, resolveLoaderImports, loaderShapeError} from './page-contract.mjs';
 import {pageView} from './page-view.mjs';
 
@@ -13,7 +13,9 @@ export function checkPageLoaders(modules, client, directory, onDependency, diagn
   const ts = getTs();
   const files = new Map();
   const loaders = new Map();
-  const report = (file, message) => diagnostics.push({code:'ELN-PAGE-SERVER', file, line:1, message});
+  const report = (file, message) => diagnostics.push({
+    code:'ELN-PAGE-SERVER', file:openedPath(file, directory), line:1, message
+  });
   for (const source of client.program.getSourceFiles()) {
     if (modules.serverOnly(source.fileName)) report(source.fileName, 'A browser module cannot import a server module');
   }
@@ -48,7 +50,8 @@ export function checkPageLoaders(modules, client, directory, onDependency, diagn
   host.resolveModuleNames = resolveLoaderImports;
   const program = ts.createProgram([...loaders.values()].map(item => item.file), options, host);
   for (const issue of ts.getPreEmitDiagnostics(program)) {
-    diagnostics.push({code:'TS' + issue.code, file:path.resolve(issue.file?.fileName ?? directory),
+    diagnostics.push({code:'TS' + issue.code,
+      file:issue.file ? openedPath(path.resolve(issue.file.fileName), directory) : path.resolve(directory),
       line:(issue.file?.getLineAndCharacterOfPosition(issue.start ?? 0).line ?? 0) + 1,
       start:issue.start, length:issue.length, message:ts.flattenDiagnosticMessageText(issue.messageText, ' ')});
   }

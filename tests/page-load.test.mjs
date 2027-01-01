@@ -42,6 +42,31 @@ component Items(rows: {label: string}[], small: boolean) {
   return {entry, server, build, pages};
 }
 
+test('loader contracts and diagnostics preserve the opened pages directory', t => {
+  const {pages, server} = fixture(t);
+  const directory = path.join(path.dirname(pages.directory), 'workspace');
+  fs.symlinkSync(pages.directory, directory, process.platform === 'win32' ? 'junction' : 'dir');
+  const entry = path.join(directory, 'items/index.eln');
+  const opened = path.join(directory, 'items/index.server.ts');
+  const config = {...pages, directory};
+  const service = createSurfaceLanguageService({root:directory, pages:config});
+  try {
+    service.open(opened, loader);
+    assert.deepEqual(service.diagnostics(opened), []);
+    service.open(entry, fs.readFileSync(entry, 'utf8').replace('id: Id', 'number: Id'));
+    assert.ok(service.diagnostics(opened).some(d => d.file === opened && d.code === 'TS2339'));
+    service.close(entry);
+    assert.deepEqual(service.diagnostics(opened), []);
+    fs.writeFileSync(server, loader.replace('params.id', 'params.missing'));
+    assert.throws(() => buildSurfaceProject(entry, {
+      pages:config, outputDir:path.join(directory, '../out'), checkOutputDir:path.join(directory, '../check')
+    }), error => error.diagnostics?.some(d => d.file === opened && d.code === 'TS2339'));
+  } finally {
+    service.dispose();
+    fs.unlinkSync(directory);
+  }
+});
+
 test('loader editor uses current page contracts without saving or executing code', t => {
   const {entry, server, pages} = fixture(t);
   const service = createSurfaceLanguageService({root:pages.directory, pages});

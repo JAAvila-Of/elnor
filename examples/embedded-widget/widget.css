@@ -1,0 +1,6 @@
+/* The widget's own styles. They apply to the whole page, so every selector
+   stays under the placeholder class the page gives each widget. */
+.widget .feedback {
+  outline: 1px dashed rgb(150, 150, 150);
+  outline-offset: 0.25rem;
+}

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Elnor project file",
+  "description": "elnor.json sits next to the project's package.json and declares the external origins the project trusts. Elnor builds the Content Security Policy from it.",
+  "type": "object",
+  "required": ["version"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"type": "string"},
+    "version": {"const": 1, "description": "Version of this file format."},
+    "types": {
+      "type": "array",
+      "description": "Declaration files added to type checking: an @types package resolved from the project root, or a ./ path to a .d.ts file inside it.",
+      "items": {"type": "string", "not": {"const": "@types/node"}, "pattern": "^(?:@types/[a-z0-9-~][a-z0-9-._~]*|\\./.+\\.d\\.ts)$"}
+    },
+    "unpinned": {
+      "type": "array",
+      "description": "Vendor scripts and stylesheets that cannot be pinned, loaded without integrity before the application. Every check and build reports each one with its reason.",
+      "items": {
+        "type": "object",
+        "required": ["url", "type", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "url": {"type": "string", "pattern": "^(?:[Hh][Tt][Tt][Pp][Ss]://|[Hh][Tt][Tt][Pp]://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])[:/])", "description": "An https:// URL (http:// only on loopback) whose origin is declared in origins for its type."},
+          "type": {"enum": ["script", "style"], "description": "script: a classic <script src>. style: a <link rel=\"stylesheet\">."},
+          "reason": {"type": "string", "minLength": 1, "description": "Why this file cannot be pinned."}
+        }
+      }
+    },
+    "origins": {
+      "type": "object",
+      "description": "External origins per kind of resource. The project's own origin is always allowed where it is today.",
+      "additionalProperties": false,
+      "properties": {
+        "script": {"$ref": "#/$defs/web", "description": "Scripts (script-src)."},
+        "style": {"$ref": "#/$defs/web", "description": "Stylesheets (style-src)."},
+        "font": {"$ref": "#/$defs/withData", "description": "Fonts (font-src). data: is accepted."},
+        "image": {"$ref": "#/$defs/withData", "description": "Images (img-src). data: is accepted."},
+        "media": {"$ref": "#/$defs/web", "description": "Audio and video (media-src)."},
+        "connect": {"$ref": "#/$defs/connect", "description": "fetch, WebSocket and EventSource (connect-src). wss:// is accepted."}
+      }
+    }
+  },
+  "$defs": {
+    "https": {"type": "string", "pattern": "^(?:[Hh][Tt][Tt][Pp][Ss]://(?:\\*\\.)?[A-Za-z0-9.-]+|[Hh][Tt][Tt][Pp]://(?:localhost|127\\.0\\.0\\.1|\\[::1\\]))(?::[0-9]{1,5})?/?$"},
+    "web": {"type": "array", "items": {"$ref": "#/$defs/https"}},
+    "withData": {"type": "array", "items": {"anyOf": [{"$ref": "#/$defs/https"}, {"const": "data:"}]}},
+    "connect": {"type": "array", "items": {"anyOf": [
+      {"$ref": "#/$defs/https"},
+      {"type": "string", "pattern": "^(?:[Ww][Ss][Ss]://(?:\\*\\.)?[A-Za-z0-9.-]+|[Ww][Ss]://(?:localhost|127\\.0\\.0\\.1|\\[::1\\]))(?::[0-9]{1,5})?/?$"}
+    ]}}
+  }
+}

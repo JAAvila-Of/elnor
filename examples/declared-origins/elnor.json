@@ -1,0 +1,7 @@
+{
+  "$schema": "../../schema/elnor.schema.json",
+  "version": 1,
+  "origins": {
+    "image": ["http://127.0.0.1:4391"]
+  }
+}

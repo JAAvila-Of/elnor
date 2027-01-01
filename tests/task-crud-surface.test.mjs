@@ -42,7 +42,8 @@ test('Task desk formats, diagnoses and repairs its deletion guard before running
   const files=[
     'examples/persistent-task-desk/App.eln','examples/persistent-task-desk/client.ts',
     'examples/task-desk/TaskList.eln','examples/task-desk/types.ts',
-    'examples/task-desk/task-draft-form.ts','examples/task-desk/task-input-schema.ts','src/form-schema.ts'
+    'examples/task-desk/task-draft-form.ts','examples/task-desk/task-input-schema.ts','src/form-schema.ts',
+    'src/page-link.ts'
   ];
   for(const file of files){
     const target=path.join(root,file);

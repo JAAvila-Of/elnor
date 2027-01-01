@@ -1,0 +1,25 @@
+import "modern-normalize";
+import "@fontsource/inter/400.css";
+import "lucide-static/font/lucide.css";
+import "./guide.css";
+import {label} from "./label.ts";
+
+component App(question: string) {
+  event answered(helpful: boolean)
+  state response = "";
+
+  action choose(helpful: boolean) {
+    response = label(helpful);
+    emit.answered(helpful);
+  }
+
+  ui {
+    section .feedback {
+      p class=("icon-compass") ""
+      p question
+      button "Yes" => choose(true)
+      button "No" => choose(false)
+      p response
+    }
+  }
+}

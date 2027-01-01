@@ -77,6 +77,38 @@ jobs:
         env:
           ELNOR_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
 
+  bun:
+    name: Bun (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - id: python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Use physical temporary path on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          scratch="$(cd "$RUNNER_TEMP" && pwd -P)"
+          printf 'TMPDIR=%s\n' "$scratch" >> "$GITHUB_ENV"
+      - run: npm ci --ignore-scripts
+      # Install scripts stay off; only the pinned Bun's own script replaces its placeholder.
+      - run: npm run setup:bun
+      - run: npm run test:bun
+        env:
+          ELNOR_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
+
   commits:
     name: Conventional commits
     if: github.event_name == 'pull_request'

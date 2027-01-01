@@ -72,7 +72,7 @@ for(const backend of ['general','region'])test(backend+' keeps keyed row identit
 });
 test('non-string class diagnostics map to Surface and expression projection retains symbols',t=>{
  const dir=fixture(t),file=path.join(dir,'Panel.eln'),source=simple('42'),ir=parseSurface(source,file);
- const diagnostics=typecheckGraph(new Map([[file,ir]]),path.join(dir,'check'));
+ const diagnostics=typecheckGraph(new Map([[file,ir]]));
  assert.ok(diagnostics.some(d=>d.code==='TS2345'&&d.file===file&&d.line===3),JSON.stringify(diagnostics));
  const named=simple('tone').replace(' ui {',' state tone = "panel";\n ui {'),p=projectSurface(named,file);
  assert.ok(p.map.source.includes('__elnor_class: string'));const at=named.indexOf('tone)',named.indexOf('ui'));

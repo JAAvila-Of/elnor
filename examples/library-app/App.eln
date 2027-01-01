@@ -1,0 +1,29 @@
+import {Button as PrimaryButton, formatCount} from "elnor-example-kit";
+import {Field} from "elnor-example-kit/forms";
+
+component App() {
+  state pressed = 0;
+  state note = "nothing yet";
+
+  action press() {
+    pressed++;
+  }
+
+  action remember(entry: {label: string; receipt: string}) {
+    note = `${entry.label} (${entry.receipt})`;
+  }
+
+  ui {
+    main .library-app {
+      h1 "Component library"
+      PrimaryButton text=("Press") tone="primary" {
+        on pressed() => press()
+      }
+      Field label=("Name") hint="Saved by the library's field" {
+        on saved(entry) => remember(entry)
+      }
+      p class=("count") (formatCount(pressed))
+      p class=("note") `Saved: ${note}`
+    }
+  }
+}

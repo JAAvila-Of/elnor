@@ -57,7 +57,7 @@ test('fieldset accepts an optional first direct legend and formats it with its c
  assert.doesNotThrow(()=>parseSurface(source.replace('legend class=(tone) "Heading"\n',''),'Controls.eln'));
 });
 test('styled leaves enforce string types in checker and mapped editor projection',t=>{
- const dir=fixture(t),file=path.join(dir,'Controls.eln'),source=body.replaceAll('class=(tone)','class=(42)'),ir=parseSurface(source,file),errors=typecheckGraph(new Map([[file,ir]]),path.join(dir,'check'));
+ const dir=fixture(t),file=path.join(dir,'Controls.eln'),source=body.replaceAll('class=(tone)','class=(42)'),ir=parseSurface(source,file),errors=typecheckGraph(new Map([[file,ir]]));
  assert.equal(errors.filter(d=>d.code==='TS2345').length,3,JSON.stringify(errors));
  const p=projectSurface(body,file);assert.equal((p.map.source.match(/__elnor_class: string/g)??[]).length,4);
  for(const node of parseSurface(body,file).ui[0].children){const mapped=p.map.toGenerated(node.classSpan.start);assert.ok(mapped.length);assert.ok(mapped.some(pos=>p.map.toOriginal(pos,node.classSpan.length)?.start===node.classSpan.start));}

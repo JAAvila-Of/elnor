@@ -18,6 +18,11 @@ outperform them while preserving Surface syntax and DX. This
 [competitive target](docs/mvp/PERFORMANCE-TARGET.md) is required product behavior,
 not a result already demonstrated by the current tests or development timings.
 
+**Try Elnor inside Vite.** The [field guide example](examples/vite-host/README.md)
+imports a Surface component into a JavaScript page, passes it a question and
+handles its answer. Run `npm exec -- vite examples/vite-host` after installing
+the repository dependencies. The [adapter](src/vite.mjs) is experimental.
+
 **Viability status:** bounded technical GO for a small MVP. See the
 [closure report](docs/spikes/004/VIABILITY-CLOSURE.md) for evidence, limits and
 the [ordered MVP scope](tasks/005-mvp.md). The last complete isolated candidate gate passed

@@ -9,12 +9,16 @@
   "engines": {"vscode": "^1.100.0"},
   "main": "./extension.cjs",
   "extensionKind": ["workspace"],
-  "activationEvents": ["onLanguage:surface"],
+  "activationEvents": ["onLanguage:surface", "workspaceContains:**/*.eln"],
   "capabilities": {
     "untrustedWorkspaces": {"supported": false, "description": "The experimental service reads source dependencies from disk."},
     "virtualWorkspaces": {"supported": false}
   },
   "contributes": {
-    "languages": [{"id": "surface", "aliases": ["Surface", "eln"], "extensions": [".eln"]}]
+    "languages": [{"id": "surface", "aliases": ["Surface", "eln"], "extensions": [".eln"]}],
+    "typescriptServerPlugins": [{"name": "elnor-typescript-plugin", "enableForWorkspaceTypeScriptVersions": true}]
+  },
+  "dependencies": {
+    "elnor-typescript-plugin": "file:./typescript-plugin"
   }
 }

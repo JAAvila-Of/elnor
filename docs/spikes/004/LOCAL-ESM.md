@@ -86,7 +86,7 @@ declaration-only execution, JSX and module assets are outside this experiment.
 | `ELN-MODULE-PARSE` | An ordinary module does not parse. |
 | `ELN-MODULE-EMIT` | TypeScript did not produce executable source. |
 | `ELN-MODULE-CJS` | CommonJS context, constructs or unbound environment references. |
-| `ELN-MODULE-DYNAMIC` | Dynamic import requires a separate graph contract. |
+| `ELN-MODULE-DYNAMIC` | Dynamic import (`import()` or `import.defer()`) requires a separate graph contract. |
 | `ELN-MODULE-META` | `import.meta`/relative asset semantics are not implemented. |
 
 Transitive-module errors are reported at the importing Surface path, with the

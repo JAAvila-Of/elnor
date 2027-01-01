@@ -2,6 +2,49 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 
+test('a live button releases inert caption captures while its click listener stays active',()=>{
+  const runtime=new URL('../src/runtime.mjs',import.meta.url).href;
+  const dom=new URL('./fake-dom.mjs',import.meta.url).href;
+  const source=`import assert from 'node:assert/strict';
+import {button,cell,scope} from ${JSON.stringify(runtime)};
+import {setupDOM} from ${JSON.stringify(dom)};
+setupDOM();
+const owner=scope(),root=document.createElement('div'),source=cell(0);
+let clicks=0;
+function click(){clicks++;}
+function mount(mode){
+  const payload={label:mode};
+  const ref=new WeakRef(payload);
+  let tracking=mode!=='constant';
+  const node=button(root,()=>{
+    const suffix=tracking?source.value:'';
+    if(mode==='once')tracking=false;
+    return payload.label+suffix;
+  },click,owner);
+  return {node,ref};
+}
+const rows=['constant','once','active'].map(mount);
+async function retained(){
+  for(let i=0;i<12;i++){await new Promise(setImmediate);global.gc();}
+  await new Promise(setImmediate);
+  return rows.map(({ref})=>ref.deref()!==undefined);
+}
+source.value=1;
+await Promise.resolve();
+assert.deepEqual(rows.map(({node})=>node.textContent),['constant','once','active1']);
+assert.deepEqual(await retained(),[false,false,true]);
+for(const {node} of rows)node.click();
+assert.equal(clicks,3);
+owner.dispose();
+for(const {node} of rows)node.click();
+assert.equal(clicks,3);
+assert.deepEqual(await retained(),[false,false,false]);
+`;
+  const result=spawnSync(process.execPath,['--max-old-space-size=192','--expose-gc','--input-type=module','-e',source],
+    {encoding:'utf8',timeout:10000,windowsHide:true});
+  assert.equal(result.status,0,result.error?.stack??result.stderr??result.stdout);
+});
+
 for(const kind of ['constant','becomes-inert','failed-empty-run'])test(`retained owners release successful inert readers: ${kind}`,()=>{
  const runtime=new URL('../src/runtime.mjs',import.meta.url).href;
  const source=`import assert from 'node:assert/strict';

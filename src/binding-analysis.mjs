@@ -1,6 +1,9 @@
-import {getTs} from './typescript.mjs';
+import {lazyTs} from './typescript.mjs';
 
-const ts = getTs();
+// Elnor's TypeScript, loaded at its first use rather than when this module
+// is (lazyTs): Elnor's TypeScript server plugin bundles this module and must
+// not load a second TypeScript for a project that never needs it.
+const ts=lazyTs;
 
 // Bind a self-contained projection without disk access, libraries or execution.
 // This uses TypeScript's lexical symbols, not its type diagnostics.

@@ -5,7 +5,7 @@ import {componentHotContract, hotContract} from './hot-contract.mjs';
 
 const ts = getTs();
 const identifier = /^[A-Za-z_$][\w$]*$/;
-const dataStyle = ['classExpr', 'disabledExpr', 'errorExpr', 'ariaPressedExpr', 'ariaCurrentExpr'];
+const dataStyle = ['hrefExpr', 'classExpr', 'disabledExpr', 'errorExpr', 'ariaPressedExpr', 'ariaCurrentExpr'];
 
 function sourceFile(code) {
   return ts.createSourceFile('surface-hot.ts', code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -19,18 +19,22 @@ function parseExpression(code) {
   return statement.expression.expression;
 }
 
-function localHelpers(ir, imports, proofs) {
+function localHelpers(ir, imports, proofs, inert) {
   const names = [];
   for (const statement of sourceFile(ir.header).statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) return undefined;
     const source = statement.moduleSpecifier.text, clause = statement.importClause;
-    if (clause?.isTypeOnly || source.endsWith('.eln')) continue;
-    const bindings = clause?.namedBindings;
-    if (clause?.name || !bindings || !ts.isNamedImports(bindings)) return undefined;
+    // Components imported by name are component records, like .eln imports.
+    if (clause?.isTypeOnly || source.endsWith('.eln') || inert(ir, statement, source)) continue;
+    const bindings = clause?.namedBindings, component = name => ir.componentNames?.has(name.text);
+    if ((clause?.name && !component(clause.name)) || (bindings ? !ts.isNamedImports(bindings) : !clause?.name)) return undefined;
+    const runtime = [...(clause.name ? [clause.name] : []), ...(bindings?.elements ?? []).filter(binding => !binding.isTypeOnly).map(binding => binding.name)];
+    const values = (bindings?.elements ?? []).filter(binding => !binding.isTypeOnly && !component(binding.name));
+    // Components alone from a module with side effects evaluate it, as a bare import does.
+    if (runtime.length && !values.length) return undefined;
     const file = imports.get(source)?.slice(2);
     const proof = proofs.find(record => record.file === file);
-    for (const binding of bindings.elements) {
-      if (binding.isTypeOnly) continue;
+    for (const binding of values) {
       const original = (binding.propertyName ?? binding.name).text;
       if (!proof?.functions.some(fn => fn.name === original && fn.readOnly) || !identifier.test(binding.name.text)) return undefined;
       names.push(binding.name.text);
@@ -62,9 +66,11 @@ function proveReads(fragments, helpers) {
 
 // One stateless child may render a list derived from JSON-backed root data.
 // Compatibility of ordinary modules is keyed separately by their emitted revision.
-export function proveDerivedListReplacement(root, sources, imports, proofs) {
+// inert(ir, declaration, specifier) tells an import of components alone that
+// emits nothing.
+export function proveDerivedListReplacement(root, sources, imports, proofs, inert = () => false) {
   if (!root.states.length || !root.params.length || root.disposal || root.slots.length || root.events.length) return undefined;
-  const helpers = localHelpers(root, imports, proofs);
+  const helpers = localHelpers(root, imports, proofs, inert);
   if (!helpers?.length) return undefined;
   const components = root.imports.filter(entry => !entry.typeOnly && entry.path.endsWith('.eln'));
   if (components.length !== 1) return undefined;

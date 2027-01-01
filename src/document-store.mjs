@@ -1,6 +1,12 @@
 import path from 'node:path';
 import {logicalKey,sourceKey,sourcePath} from './source-identity.mjs';
 
+// A disk path the editor reports changed: a Surface, TypeScript or
+// JavaScript file, a package.json, which decides how bare imports
+// classify, or any absolute path, such as one the classification read or
+// looked for (classificationInputs in the language service).
+export const diskPath=file=>typeof file==='string'&&(/\.(?:[cm]?tsx?|[cm]?jsx?|eln)$/.test(file)||/(?:^|[\\/])package\.json$/.test(file)||path.isAbsolute(file));
+
 // One in-memory buffer per physical origin, with independently owned logical
 // views. Discovery must never replace text owned by an editor view.
 export function createDocumentStore(root){
@@ -29,6 +35,9 @@ export function createDocumentStore(root){
   return {
     documents,open,
     get(file){return documents.get(identity(file));},
+    // The documents discovery loaded from disk that no view owns: their
+    // text is the disk's as it was read.
+    unowned(){return [...documents.entries()].filter(([id])=>!owned(id).length).map(([,doc])=>doc);},
     isAcknowledged(file){
       const alias=aliases.get(logicalKey(absolute(file)));
       return !!alias?.explicit&&alias.observed===documents.get(alias.id)?.source;

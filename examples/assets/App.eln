@@ -1,0 +1,20 @@
+import "modern-normalize";
+import "@fontsource/inter/400.css";
+import "lucide-static/font/lucide.css";
+import "./app.css";
+import logo from "./logo.svg";
+import greet from "http://127.0.0.1:4393/greet@1/greet.js";
+import "http://127.0.0.1:4393/theme@1/theme.css";
+
+component App() {
+  state message: string = greet("Elnor");
+
+  ui {
+    main class=("assets") {
+      h1 "Assets"
+      p class=("icon-star") ""
+      p class=("greeting") message
+      p class=("logo") logo
+    }
+  }
+}

@@ -12,8 +12,14 @@ import {createSurfaceLanguageService} from '../src/language-service.mjs';
 import {createAsyncLanguageService} from '../src/async-language-service.mjs';
 import {setupDOM,FakeNode} from './fake-dom.mjs';
 
+// Made below the temporary directory's real path: the links a test makes
+// are the only ones on a module's path, so the path through none of them is
+// a module's real path. macOS's temporary directory sits below the /var
+// link, and Bun's test runner can load a module named through it apart from
+// the same module named by a link's real target.
 function workspace(t,files={}){
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'elnor-physical-')),links=[],cleanup=[];
+  const temporary=fs.realpathSync.native(os.tmpdir());
+  const root=fs.mkdtempSync(path.join(temporary,'elnor-physical-')),links=[],cleanup=[];
   const file=name=>path.join(root,name);
   fs.writeFileSync(file('package.json'),'{"type":"module"}');
   const graph=new Map();
@@ -29,7 +35,7 @@ function workspace(t,files={}){
   t.after(async()=>{
     for(const dispose of cleanup.reverse())await dispose();
     for(const alias of links)if(fs.lstatSync(alias,{throwIfNoEntry:false}))fs.unlinkSync(alias);
-    assert.ok(path.resolve(root).startsWith(path.resolve(os.tmpdir())+path.sep));
+    assert.ok(path.resolve(root).startsWith(temporary+path.sep));
     fs.rmSync(root,{recursive:true,force:true});
   });
   return {root,file,graph,link,cleanup,out:file('output'),
@@ -55,7 +61,7 @@ test('native ESM loader coalesces real and directory-linked module paths',async 
 test('emitted ordinary modules match native singleton identity through a junction',async t=>{
   const source='import {next as a} from "./actual/pkg/value.mjs";\nimport {next as b} from "./linked/value.mjs";\ncomponent Screen() {\n  action inspect() {return JSON.stringify([a(),b()]);}\n  ui {\n    span inspect()\n  }\n}';
   const f=workspace(t,{'Screen.eln':source,'actual/pkg/value.mjs':'let calls=0;\nexport function next() {return ++calls;}'});
-  assert.deepEqual(typecheckGraph(f.graph,f.file('check')),[]);
+  assert.deepEqual(typecheckGraph(f.graph),[]);
   const output=emitGraph(f.graph,f.out);await execute(f,output,'[1,2]');
   assert.equal(fs.readdirSync(path.join(f.out,'.elnor-modules')).length,1);
 });
@@ -65,13 +71,13 @@ test('ordinary module parent-relative imports use the physical source directory'
     'Screen.eln':'import value from "./linked/value.mjs";\ncomponent Screen() {\n  ui {\n    span value\n  }\n}',
     'actual/pkg/value.mts':'export {default} from "../shared.mjs";',
     'actual/shared.mts':'export default "Ready";','shared.mts':'export default "Wrong";',
-  });assert.deepEqual(typecheckGraph(f.graph,f.file('check')),[]);await execute(f,emitGraph(f.graph,f.out),'Ready');
+  });assert.deepEqual(typecheckGraph(f.graph),[]);await execute(f,emitGraph(f.graph,f.out),'Ready');
 });
 
 test('Surface source aliases share one emitted identity and one contract',async t=>{
   const f=workspace(t,{'Screen.eln':consumer,'actual/pkg/Child.eln':child});
   f.graph.set(f.file('linked/Child.eln'),parseSurface(child,f.file('linked/Child.eln')));
-  assert.deepEqual(typecheckGraph(f.graph,f.file('check')),[]);
+  assert.deepEqual(typecheckGraph(f.graph),[]);
   const output=emitGraph(f.graph,f.out);assert.equal(output.components.length,2);await execute(f,output,'ReadyReady');
 });
 
@@ -84,7 +90,7 @@ test('Surface parent-relative imports are resolved from the physical origin',asy
   });
   f.graph.delete(f.file('actual/pkg/Entry.eln'));
   f.graph.set(f.file('linked/Entry.eln'),parseSurface(fs.readFileSync(f.file('linked/Entry.eln'),'utf8'),f.file('linked/Entry.eln')));
-  assert.deepEqual(typecheckGraph(f.graph,f.file('check')),[]);await execute(f,emitGraph(f.graph,f.out),'Ready');
+  assert.deepEqual(typecheckGraph(f.graph),[]);await execute(f,emitGraph(f.graph,f.out),'Ready');
 });
 
 test('known editor aliases share updates and closing one retains the other buffer',t=>{
@@ -190,7 +196,7 @@ test('linked TypeScript sources respect the physical package format',t=>{
   const f=workspace(t,{
     'Screen.eln':'import value from "./linked/value.js";\ncomponent Screen() {\n  ui {\n    span value\n  }\n}',
     'actual/package.json':'{"type":"commonjs"}','actual/pkg/value.ts':'export default "Ready";',
-  });assert.ok(typecheckGraph(f.graph,f.file('check')).some(d=>d.code==='ELN-MODULE-CJS'));
+  });assert.ok(typecheckGraph(f.graph).some(d=>d.code==='ELN-MODULE-CJS'));
   const service=f.service();service.open(f.file('Screen.eln'),fs.readFileSync(f.file('Screen.eln'),'utf8'));
   assert.ok(service.diagnostics(f.file('Screen.eln')).some(d=>d.code==='ELN-MODULE-CJS'));
   assert.throws(()=>emitGraph(f.graph,f.out),/ELN-MODULE-CJS/);
@@ -201,7 +207,7 @@ test('emitted file symlinks resolve parent-relative ESM edges physically',async 
     'Screen.eln':'import value from "./file-alias.mjs";\ncomponent Screen() {\n  ui {\n    span value\n  }\n}',
     'actual/pkg/value.mjs':'export {default} from "../shared.mjs";','actual/shared.mjs':'export default "Ready";',
   });f.link('file-alias.mjs','actual/pkg/value.mjs','file');
-  assert.deepEqual(typecheckGraph(f.graph,f.file('check')),[]);await execute(f,emitGraph(f.graph,f.out),'Ready');
+  assert.deepEqual(typecheckGraph(f.graph),[]);await execute(f,emitGraph(f.graph,f.out),'Ready');
 });
 
 test('closing the last alias restores the saved dependency without restarting analysis',async t=>{

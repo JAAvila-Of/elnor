@@ -1,6 +1,6 @@
-import type { Task } from "./types.js";
+import type { Task, TaskLinks } from "./types.js";
 
-component TaskList(tasks: Task[], selectedId: string | null) {
+component TaskList(tasks: Task[], selectedId: string | null, links?: TaskLinks) {
   event selected(id: string)
 
   ui {
@@ -10,7 +10,12 @@ component TaskList(tasks: Task[], selectedId: string | null) {
     ul .task-list {
       each task in tasks by task.id {
         li .task-row {
-          button aria-current=(task.id === selectedId) `${task.id} · ${task.title}` => emit.selected(task.id)
+          if links?.has(task.id) {
+            a href=(links!.get(task.id)!) `${task.id} · ${task.title}`
+          }
+          if !links?.has(task.id) {
+            button aria-current=(task.id === selectedId) `${task.id} · ${task.title}` => emit.selected(task.id)
+          }
           small `${task.status} · ${task.assignee || "Unassigned"} · ${task.priority} priority`
           if task.id === selectedId {
             strong "Selected"

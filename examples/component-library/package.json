@@ -1,0 +1,17 @@
+{
+  "name": "elnor-example-kit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An example Elnor component library, published as Surface sources",
+  "type": "module",
+  "exports": {
+    ".": {"elnor": "./src/index.ts"},
+    "./forms": {"elnor": "./src/forms/index.ts"}
+  },
+  "peerDependencies": {
+    "elnor": "^0.0.4"
+  },
+  "dependencies": {
+    "nanoid": "^6.0.2"
+  }
+}

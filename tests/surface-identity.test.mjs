@@ -23,7 +23,7 @@ function fixture(t,files,entry='Screen.eln'){
   const service=createSurfaceLanguageService({root});t.after(()=>service.dispose());
   for(const [file,ir] of graph)service.open(file,ir.source);
   return {root,graph,service,entry:path.join(root,entry),out:path.join(root,'output'),
-    cli:typecheckGraph(graph,path.join(root,'check'))};
+    cli:typecheckGraph(graph)};
 }
 function emit(f){
   assert.deepEqual(f.cli,[]);
@@ -109,7 +109,7 @@ test('normalized aliases for the same source file emit a single identity',t=>{
   const alias=path.join(f.root,'unused','..','Screen.eln');
   f.graph.set('alias',parseSurface(source,alias));
   const output=compiler.emitGraph(f.graph,f.out);assert.equal(output.components.length,1);
-  assert.deepEqual(typecheckGraph(f.graph,path.join(f.root,'alias-check')),[]);
+  assert.deepEqual(typecheckGraph(f.graph),[]);
 });
 
 test('conflicting source versions fail before modifying existing output',t=>{
@@ -119,7 +119,7 @@ test('conflicting source versions fail before modifying existing output',t=>{
   fs.mkdirSync(f.out);fs.writeFileSync(path.join(f.out,'keep.txt'),'Keep');
   assert.throws(()=>compiler.emitGraph(f.graph,f.out),/ELN-SOURCE-CONFLICT/);
   assert.deepEqual(fs.readdirSync(f.out),['keep.txt']);
-  assert.ok(typecheckGraph(f.graph,path.join(f.root,'conflict-check')).some(d=>d.code==='ELN-SOURCE-CONFLICT'));
+  assert.ok(typecheckGraph(f.graph).some(d=>d.code==='ELN-SOURCE-CONFLICT'));
 });
 
 test('preview entry uses the mapped source file while fixture selection remains explicit',async t=>{

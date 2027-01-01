@@ -32,7 +32,7 @@ test('sync disk invalidation refreshes diagnostics and definition offsets withou
   assert.ok(found.some(d=>d.file===dependency&&d.start===next.indexOf('label:')));
   assert.equal(service.text(dependency),undefined);
   assert.throws(()=>service.rename(file,source.indexOf('model.label')+7,'caption'),/outside the versioned workspace/);
-  assert.throws(()=>service.invalidateDisk('Model.js'),/TypeScript disk path/);
+  assert.throws(()=>service.invalidateDisk('Model.json'),/TypeScript or JavaScript disk path/);
 });
 
 test('disk invalidation makes an existing Surface rename plan stale',t=>{
@@ -65,6 +65,6 @@ test('disk notification before worker readiness is reflected by replay without b
   client.open(file,source);const ready=client.ready();
   fs.writeFileSync(dependency,model.replace('string','number'));client.invalidateDisk(dependency);await ready;
   assert.ok((await client.query('diagnostics',[file])).value.some(d=>d.code==='TS2339'));
-  assert.equal(client.text(dependency),undefined);assert.throws(()=>client.invalidateDisk(null),/TypeScript disk path/);
+  assert.equal(client.text(dependency),undefined);assert.throws(()=>client.invalidateDisk(null),/TypeScript or JavaScript disk path/);
   await client.dispose();assert.throws(()=>client.invalidateDisk(dependency),{name:'DisposedError'});
 });

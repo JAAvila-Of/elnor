@@ -21,7 +21,7 @@ function fixture(t, source, consumer = 'Badge', parentParams = '') {
   t.after(() => service.dispose());
   service.open(child, source); service.open(parent, parentSource);
   return {root, child, parent, ir, service, graph,
-    cli: typecheckGraph(graph, path.join(root, 'check')),
+    cli: typecheckGraph(graph),
     editor: [...service.diagnostics(child), ...service.diagnostics(parent)]};
 }
 

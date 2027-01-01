@@ -1,0 +1,28 @@
+import {Button as Primary, Field, formatCount} from "./ui/index.ts";
+
+component App() {
+  state pressed = 0;
+  state note = "nothing yet";
+
+  action press() {
+    pressed++;
+  }
+
+  action remember(value: string) {
+    note = value;
+  }
+
+  ui {
+    main .imports {
+      h1 "Component imports"
+      Primary text=("Press") tone="primary" {
+        on pressed() => press()
+      }
+      Field label=("Name") hint="Saved by the field" {
+        on saved(value) => remember(value)
+      }
+      p class=("count") (formatCount(pressed))
+      p class=("note") `Saved: ${note}`
+    }
+  }
+}

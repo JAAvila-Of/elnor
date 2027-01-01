@@ -15,6 +15,30 @@ Open the local URL printed by the command. Save source changes, wait for the
 build result, then reload the browser. Stop the command to stop the server.
 This command opens no editor or browser automatically.
 
+## Try direct links and history
+
+For the routed version, run `node examples/task-desk/site.mjs` from
+the repository root. Open the printed loopback URL. The server builds
+into a temporary directory and removes it when stopped with Ctrl+C.
+Use `npm run test:browser -- task-desk` to exercise both versions.
+
+The [page entry](pages/tasks/index.eln) passes a typed destination
+builder to the same desk. Each seed task has a native link. Opening
+`/tasks/TASK-1` directly or reloading selects that task. The initial
+document includes its activity. Following links fetches only the new
+activity and keeps the local task collection and filters mounted.
+The example uses public seed data. New tasks exist only in the current
+document, so they keep buttons and use the desk URL.
+
+Try editing a title and pressing Back. The [navigation host](navigation.mjs)
+restores the active history entry before asking whether to keep the
+draft. Discard resumes the requested traversal. The same confirmation
+applies to Forward and local links. Reloading or leaving this document
+still resets local changes. If a load fails, click its link to retry.
+The standard project preview above continues to serve the app at `/`.
+
+## Forms and filters
+
 Clear filters uses the experimental native `disabled` property when the
 search is empty and all statuses are selected. Both forms use the shared
 [task input schema](task-input-schema.ts) for validation and normalization.

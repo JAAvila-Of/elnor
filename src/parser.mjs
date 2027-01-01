@@ -1,10 +1,10 @@
 // Spike 003: an intentionally bounded Surface parser. NOT the production grammar.
 // It recognizes typed component props/events, named/default slots, and composition.
-import { getTs } from './typescript.mjs';
+import { lazyTs } from './typescript.mjs';
 import {actionBodyText, actionFunctionPrefix, guardedBodyOffset, projectGuardedBody} from './action-guards.mjs';
 import {actionGroupPolicies} from './action-groups.mjs';
 import {analyzeDurableMember, durableGroupNames, durableJournalPattern} from './durable-members.mjs';
-const ts = getTs();
+const ts = lazyTs;
 export function supportsDisabled(tag) {
   return ['button', 'submit', 'reset', 'input', 'textarea', 'checkbox', 'select', 'fieldset'].includes(tag);
 }
@@ -142,6 +142,17 @@ function durableOptions(group, tokens, groupError) {
   }
   return result;
 }
+// A single line can contain several declarations. Let TypeScript distinguish
+// statement boundaries from semicolons in literals, comments and nested code.
+function initializerEnd(text) {
+  const first = text.indexOf(';');
+  if (first < 0) return text.length;
+  const prefix = 'x = ';
+  const file = ts.createSourceFile('initializer.ts', prefix + text + ';', ts.ScriptTarget.Latest);
+  const end = file.statements[0].end - prefix.length - 1;
+  return end >= first && file.text[prefix.length + end] === ';' ? end : first;
+}
+
 function checkExpr(source, at, expr, tolerant=false, exact=false) {
   const prefix='const x = (';
   const sf=ts.createSourceFile('expression.ts',prefix+expr+');',ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
@@ -225,13 +236,16 @@ function parseUI(source, body, bodyOffset,tolerant=false,recoveryDiagnostics=[])
       if(!s||s.startsWith('//'))continue;
       if(s==='}'){if(!nested)throw diagnostic('ELN-UI-BRACE',source,offset,'unexpected }');closed=true;break;}
       let m;
-      const styled=/^(section|main|article|header|div|ul|li|footer|nav|fieldset|h1|h2|h3|p|strong|small|span|output|legend|input|textarea|checkbox|select|button|form|submit|reset)\s+(?=[A-Za-z][\w-]*\s*=)/d.exec(s);
+      // DOM properties (`name=(expression)`) lead the line. The `=` of a
+      // button's `=>` is not one, nor that of `==` or `===`: `button label =>
+      // save()` and `span busy === true ? "a" : "b"` start with an expression.
+      const styled=/^(a|section|main|article|header|div|ul|li|footer|nav|fieldset|h1|h2|h3|p|strong|small|span|output|legend|input|textarea|checkbox|select|button|form|submit|reset)\s+(?=[A-Za-z][\w-]*\s*=(?![=>]))/d.exec(s);
       if(styled){
         const tag=styled[1],style={},seen=new Set();let cursor=styled[0].length;
         while(true){
-          const property=/^([A-Za-z][\w-]*)\s*=\s*/.exec(s.slice(cursor));if(!property)break;
+          const property=/^([A-Za-z][\w-]*)\s*=(?![=>])\s*/.exec(s.slice(cursor));if(!property)break;
           const name=property[1],nameAt=base+cursor;
-          if(!['class','disabled','aria-pressed','aria-current','error','focus-invalid','on-input'].includes(name)||name==='disabled'&&!supportsDisabled(tag)||name.startsWith('aria-')&&tag!=='button'||name==='error'&&!supportsFieldError(tag)||name==='focus-invalid'&&tag!=='form'||name==='on-input'&&!supportsInputCallback(tag))throw diagnostic('ELN-DOM-ATTRIBUTE',source,nameAt,`Unsupported DOM property ${name} on ${tag}`);
+          if(name==='href'?tag!=='a':!['class','disabled','aria-pressed','aria-current','error','focus-invalid','on-input'].includes(name)||name==='disabled'&&!supportsDisabled(tag)||name.startsWith('aria-')&&tag!=='button'||name==='error'&&!supportsFieldError(tag)||name==='focus-invalid'&&tag!=='form'||name==='on-input'&&!supportsInputCallback(tag))throw diagnostic('ELN-DOM-ATTRIBUTE',source,nameAt,`Unsupported DOM property ${name} on ${tag}`);
           if(seen.has(name))throw diagnostic('ELN-DOM-ATTRIBUTE',source,nameAt,`Duplicate DOM property ${name}`);seen.add(name);cursor+=property[0].length;
           if(s[cursor]!=='(')throw diagnostic('ELN-DOM-ATTRIBUTE',source,base+cursor,`Expected a parenthesized ${name} expression`);
           let parsed;try{parsed=balanced(s,cursor,'(',')');}catch(error){throw diagnostic(name==='class'?'ELN-CLASS-SYNTAX':'ELN-DOM-SYNTAX',source,base+(error.start??cursor),error.message);}
@@ -268,6 +282,8 @@ function parseUI(source, body, bodyOffset,tolerant=false,recoveryDiagnostics=[])
           if(!button)throw diagnostic('ELN-CLASS-SYNTAX',source,at,'Expected a label and click action after button class');
           out.push({kind:'button',label:checkExpr(source,at,button[1],tolerant),labelSpan:capture(button,1,at),expr:checkExpr(source,at,button[2],tolerant),exprSpan:capture(button,2,at),...style,line});continue;
         }
+        if(tag==='a' && style.hrefExpr===undefined)throw diagnostic('ELN-LINK',source,base,'Expected href=(destination)');
+        if(tag==='a' && !rest)throw diagnostic('ELN-LINK',source,at,'Expected link text after href');
         if(!rest)throw diagnostic('ELN-CLASS-SYNTAX',source,at,'Expected a text expression after class');
         out.push({kind:'text',tag,...(tag==='legend'?{tagSpan:range(base,tag.length)}:{}),expr:checkExpr(source,at,rest,tolerant),exprSpan:range(at,rest.length),...style,line});continue;
       }
@@ -319,18 +335,64 @@ function parseParams(source,pos,params){
   const span=node=>node ? range(node.getStart(sf)+shift,node.getWidth(sf)) : null;
   return sf.statements[0].parameters.map(p=>({name:p.name.getText(sf),raw:p.getText(sf),type:p.type?.getText(sf)??'unknown',nameSpan:span(p.name),rawSpan:span(p),typeSpan:span(p.type),initializerSpan:span(p.initializer),optional:!!(p.questionToken||p.initializer)}));
 }
+export function pageStart(source) {
+  const guard = /^\uFEFF?\/\/ @surface-guard[ \t]*\r?\n/.exec(source);
+  return guard?.[0].length ?? (source.startsWith('\uFEFF') ? 1 : 0);
+}
+
+export function pageHeader(source, start = pageStart(source)) {
+  if (!/^page\b/.test(source.slice(start, start + 5))) return;
+  const line = source.slice(start).split(/\r?\n/, 1)[0];
+  const fail = message => { throw diagnostic('ELN-PAGE', source, start, message); };
+  const match = /^page +([a-z][a-zA-Z0-9]*)\(([^()]*)\)(?: +query\(([^()]+)\))? *$/.exec(line);
+  if (!match) fail('expected page name(parameter: Type) followed by an optional query');
+  const [, name, params, query] = match;
+  const keys = new Set();
+  function fields(text, search) {
+    if (!text) return [];
+    return text.split(',').map(field => {
+      const entry = /^([a-z][a-zA-Z0-9]*):\s*(.+)$/.exec(field.trim());
+      if (!entry) fail('invalid page field ' + field);
+      const [, key, type] = entry;
+      if (keys.has(key) || key in Object.prototype) fail('duplicate or reserved page field ' + key);
+      keys.add(key);
+      if (!search) {
+        if (!/^[A-Z][a-zA-Z0-9]*$/.test(type)) fail('expected a segment type for ' + key);
+        return {key, type};
+      }
+      const values = type.split(/\s*\|\s*/);
+      if (new Set(values).size !== values.length || values.some(v => !/^[a-z]+$/.test(v))) {
+        fail('expected distinct query values for ' + key);
+      }
+      return {key, values};
+    });
+  }
+  return {name, params: fields(params, false), query: fields(query, true), span: range(start, line.length)};
+}
+
+// Preserve offsets in TypeScript's view of the imports, including CRLF.
+export function surfaceHeader(source, end, page) {
+  if (!page) return source.slice(0, end);
+  const {start, length} = page.span;
+  return source.slice(0, start) + ' '.repeat(length) + source.slice(start + length, end);
+}
+
 export function parseSurface(source,filename='Component.eln',{tolerant=false,guardRecovery=null}={}){
   const recoveryDiagnostics=[];
   if(!tolerant)guardRecovery=null;
-  const guardDirective=/^\uFEFF?\/\/ @surface-guard[ \t]*\r?\n/.exec(source);
-  const headerOffset=guardDirective?.[0].length??0;
+  const start=pageStart(source);
+  const page=pageHeader(source,start);
+  const headerOffset=page?start+page.span.length:start;
   const m=/\bcomponent\s+([A-Za-z_]\w*)\s*\(/d.exec(source);
   if(!m)throw diagnostic('ELN-PARSE-COMPONENT',source,0,'expected component Name(props)');
+  if(page && m[1] !== page.name[0].toUpperCase()+page.name.slice(1)){
+    throw diagnostic('ELN-PAGE',source,m.indices[1][0],'expected component '+page.name[0].toUpperCase()+page.name.slice(1));
+  }
   const headerSource=source.slice(headerOffset,m.index);
   const header=headerSource.trim();
-  if(header&&!header.split('\n').filter(x=>x.trim()).every(x=>/^import\s+.+from\s+["'][^"']+["'];?\s*$/.test(x.trim())))
+  if(header&&!header.split('\n').filter(x=>x.trim()).every(x=>/^import\s+(?:.+from\s+)?["'][^"']+["'];?\s*$/.test(x.trim())))
     throw diagnostic('ELN-PARSE-IMPORT',source,0,'only import declarations supported before component');
-  const importSource=ts.createSourceFile('imports.ts',source.slice(0,m.index),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  const importSource=ts.createSourceFile('imports.ts',surfaceHeader(source,m.index,page),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
   if(importSource.parseDiagnostics.length){
     const error=importSource.parseDiagnostics[0];
     throw diagnostic('ELN-TS-PARSE',source,error.start??0,ts.flattenDiagnosticMessageText(error.messageText,' '));
@@ -338,7 +400,14 @@ export function parseSurface(source,filename='Component.eln',{tolerant=false,gua
   const imports=importSource.statements.filter(ts.isImportDeclaration).map(node=>{
     const clause=node.importClause;
     const local=clause?.name??(clause?.namedBindings&&ts.isNamespaceImport(clause.namedBindings)?clause.namedBindings.name:null);
-    return {typeOnly:!!clause?.isTypeOnly,local:local?.text,path:node.moduleSpecifier.text,
+    // How the import binds, which decides what a stylesheet or asset import may be.
+    const binding=!clause?'none':clause.namedBindings?(ts.isNamespaceImport(clause.namedBindings)?'namespace':'named'):'default';
+    const spanOf=id=>range(id.getStart(importSource),id.getWidth(importSource));
+    const names=[];
+    if(clause?.name)names.push({imported:'default',local:clause.name.text,typeOnly:!!clause.isTypeOnly,nameSpan:spanOf(clause.name)});
+    if(clause?.namedBindings&&ts.isNamespaceImport(clause.namedBindings))names.push({imported:'*',local:clause.namedBindings.name.text,typeOnly:!!clause.isTypeOnly,nameSpan:spanOf(clause.namedBindings.name)});
+    else if(clause?.namedBindings)for(const el of clause.namedBindings.elements)names.push({imported:(el.propertyName??el.name).text,local:el.name.text,typeOnly:!!clause.isTypeOnly||el.isTypeOnly,nameSpan:spanOf(el.name)});
+    return {typeOnly:!!clause?.isTypeOnly,local:local?.text,path:node.moduleSpecifier.text,binding,names,
       defaultOnly:!!clause?.name&&!clause.namedBindings,
       nameSpan:local?range(local.getStart(importSource),local.getWidth(importSource)):null,
       pathSpan:range(node.moduleSpecifier.getStart(importSource)+1,node.moduleSpecifier.getWidth(importSource)-2)};
@@ -377,11 +446,22 @@ export function parseSurface(source,filename='Component.eln',{tolerant=false,gua
       pos=semicolon+1;
       continue;
     }
-    if((match=/^state\s+([A-Za-z_]\w*)(\s*:\s*[^=\n]+)?\s*=\s*([^\n;]+);/d.exec(remaining))){
-      states.push({name:match[1],nameSpan:capture(match,1,pos),type:match[2]?.trim()??'',typeSpan:match[2]?capture(match,2,pos,true):null,expr:checkExpr(source,pos,match[3],tolerant),exprSpan:capture(match,3,pos,true),line:source.slice(0,pos).split('\n').length});pos+=match[0].length;continue;
-    }
-    if((match=/^calc\s+([A-Za-z_]\w*)\s*=\s*([^\n;]+);/d.exec(remaining))){
-      calcs.push({name:match[1],nameSpan:capture(match,1,pos),expr:checkExpr(source,pos,match[2],tolerant),exprSpan:capture(match,2,pos,true),line:source.slice(0,pos).split('\n').length});pos+=match[0].length;continue;
+    if ((match = /^(state|calc)\s+([A-Za-z_]\w*)(\s*:\s*[^=\n]+)?\s*=\s*([^\n]+);/d.exec(remaining)) &&
+        (match[1] === 'state' || !match[3])) {
+      const start = pos + match.indices[4][0];
+      const end = start + initializerEnd(match[4]);
+      const raw = source.slice(start, end);
+      const expr = checkExpr(source, pos, raw, tolerant);
+      const declaration = {
+        name: match[2], nameSpan: capture(match, 2, pos), expr,
+        exprSpan: range(start + raw.length - raw.trimStart().length, expr.length),
+        line: source.slice(0, pos).split('\n').length
+      };
+      if (match[1] === 'state') {
+        states.push({...declaration, type: match[3]?.trim() ?? '', typeSpan: match[3] ? capture(match, 3, pos, true) : null});
+      } else calcs.push(declaration);
+      pos = end + 1;
+      continue;
     }
     if((match=/^event\s+([A-Za-z_]\w*)\s*\(/d.exec(remaining))){
       const start=pos+match[0].length-1,p=balanced(source,start,'(',')');
@@ -501,6 +581,7 @@ export function parseSurface(source,filename='Component.eln',{tolerant=false,gua
   validate(ui);
   const headerStart=headerOffset+headerSource.length-headerSource.trimStart().length;
   const ir={name,nameSpan:capture(m,1,0),params,states,calcs,actions,actionGroups,events,...(disposal?{disposal}:{}),ui,slots:[...slots],header,headerSpan:range(headerStart,header.length),imports,filename,source,recoveryDiagnostics};
+  if(page)ir.page=page;
   // The parser keeps the shape of each durable member; validation reports why
   // a member has none.
   const durable=durableGroupNames(ir);

@@ -26,6 +26,27 @@ rerun the historical real-browser pilot, measure performance, prove human DX or
 declare the whole MVP/Surface v0.3 complete. The Node suite includes existing
 HTTP and fake-DOM tests, which remain distinct from real-browser evidence.
 
+## Bun
+
+Elnor's CLI also supports Bun 1.4.5 or later (`engines.bun`). The verified
+version has a separate lockfile in `scripts/bun`. Node-only installs do not
+need a Bun binary. To verify Bun, install it locally once and after pin changes.
+
+```sh
+npm run setup:bun
+npm run test:bun
+```
+
+It builds and runs the whole unit suite with `bun test`, then serves the
+browser matrix with Bun, and fails if either half fails. The test of undici's
+`dispatcher` is skipped under Bun (`skipUnderBun`). The `await using` test
+checks the full error chain on both runtimes, accounting for the difference
+in native wrapper messages. The runner checks the JUnit report against the expected
+test names and environment skips recorded by `skipForEnvironment`.
+Each run keeps both files under `.elnor/bun/run-*`. CI runs both commands on
+every change. See the
+[Bun runtime design](BUN-RUNTIME-DESIGN.md).
+
 ## Evidence and failure behavior
 
 Default invocations create `elnor/.elnor/headless/runs/run-*`, with the

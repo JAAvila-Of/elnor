@@ -43,5 +43,14 @@ export function surfaceDiagnosticMessage(ts, diagnostic, getChecker) {
       return message + ' ' + label + ': ' + shown.join(', ') + '.';
     }
   }
-  return ts.flattenDiagnosticMessageText(messageText, ' ');
+  const text = ts.flattenDiagnosticMessageText(messageText, ' ');
+  // tsconfig is not loaded, so TypeScript's own advice cannot be followed as is.
+  if (code === 7016) return text + ' In Elnor, install its @types package or declare the module in a .d.ts file listed in elnor.json "types".';
+  return text;
 }
+
+// TypeScript loaded on first use. A module that may never need it, such as the
+// Surface parser that the editor's TypeScript plugin bundles, can then be
+// imported without loading a second TypeScript into the host's process.
+let loaded;
+export const lazyTs = new Proxy({}, {get: (_, key) => (loaded ??= getTs())[key]});

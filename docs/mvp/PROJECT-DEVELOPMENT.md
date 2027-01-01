@@ -35,13 +35,42 @@ The watch scope defaults to the physical entry's parent directory. Select a
 broader existing directory with `--watch-dir` when local imports live beside that
 directory. The scope must contain the entry. Both the terminal and page show it.
 Only saved `.eln`, `.ts`, `.mts`, `.js`, `.mjs` files (including declarations) and
-`package.json` within this tree trigger builds. The subsequent
+`package.json` and `elnor.json` within this tree trigger builds. The project's
+`elnor.json` and the `package.json` files probed to find it are observed even
+when they are missing, so creating, changing or deleting the project file
+rebuilds and the next page carries the new policy. With `--experimental-hot`,
+such a change reloads the page instead of replacing its modules in place. The subsequent
 [observed-dependency increment](OBSERVED-DEPENDENCIES.md) additionally watches
 concrete local paths read/searched by the checker and module planner, even
-outside this tree. Other JSON, CSS, editor buffers, unobserved imports,
-`node_modules` and `.git` remain outside the contract. This does not prove
+outside this tree. Stylesheets, fonts and images that an import reaches are
+observed the same way, and `elnor.lock.json` is watched like `elnor.json`.
+Other JSON, CSS that nothing imports, editor buffers, unobserved imports,
+package files under `node_modules` that no library import reached and `.git`
+remain outside the contract. This does not prove
 complete project freshness. The explicit stylesheet is refreshed separately from
 source builds. The fixed TS profile still ignores `tsconfig.json`.
+
+npm packages are bundled in `development` mode and the bundle is reused while
+three things stay the same: the set of package imports, what is installed (the
+project's `package.json` and the nearest lockfile from the project root
+upwards: `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`,
+`pnpm-lock.yaml`, `bun.lock` or `bun.lockb`) and the content of every package
+source outside `node_modules`, such as a linked workspace package. Saving
+application source therefore does not rebundle packages; installing a package
+or editing a workspace package does. `node_modules` itself is not watched.
+
+A component library's files are source in development, installed or linked
+([design](COMPONENT-LIBRARIES-DESIGN.md#development-and-links)): every file of
+a library that the run read, by its real path, is observed as the
+application's own, so a reinstall, a copy over the old files or an edit
+through a link rebuilds without a lockfile change. So is every path the
+classification of the run's bare imports read or looked for: manifests, the
+candidates of TypeScript's and Elnor's resolution (the runtime file an
+ordinary package's import runs at among them), and the modules and missing
+places its walk for Surface files in an ordinary package read. Editing,
+deleting or creating one decides `ELN-LIBRARY-ENTRY`, `ELN-LIBRARY-VERSION`,
+`ELN-PACKAGE-SURFACE` and `ELN-PACKAGE-RESOLVE` again, as the next
+`check:project` would. Other files under `node_modules` stay unobserved.
 
 The controller hashes paths/content every 500 ms and requires two consecutive
 matching changed snapshots before building. It detects additions, deletion,
@@ -53,7 +82,10 @@ There is no whole-project frozen input transaction or latency guarantee.
 
 Output and explicitly owned checker scratch subtrees are excluded, preventing
 rebuild loops. Linked paths inside the scope are refused, not traversed; the
-scope itself must not traverse links/junctions. An unreadable/deleted tree or
+scope itself must not be a link or junction, while links above it (macOS's
+`/var` and `/tmp`, a linked parent directory) are accepted. Links a package
+manager makes inside `node_modules` are accepted. An observed input outside the scope may pass
+through links above the project only. An unreadable/deleted tree or
 link pauses builds with a scan-error status, retaining output. Scanning retries;
 fix/remove the problem to resume. Generated directories cannot contain the watch
 scope. The CLI allocates its checker scratch under
@@ -99,6 +131,22 @@ and application state and leave the build manifest untouched. If the props have
 changed, reload to apply the new pair. File reads use the same explicit path and
 regular-file checks as initial navigation. Stylesheets keep the preview's existing
 content policy.
+
+Stylesheets the application imports are part of the build. When a rebuild
+changes only the build's stylesheet, with every module and page-level file
+(origins, pinned CDN modules, unpinned files) unchanged, the open page loads the
+new stylesheet, swaps it in and adopts the new build without reloading, so
+component state survives. If the new stylesheet does not load, the page reloads.
+Any other change reloads the page as before; with `--experimental-hot`, a
+change to page-level files always reloads, because a replacement would keep the
+old import map.
+
+The import map is fixed when the page loads, and its hash is in the page's
+header. Modules that a hot replacement loads afterward (a new build's entry and
+shared modules under `/.elnor/dev/modules/`) come from the local development
+server and are not in that map, so the browser does not check their integrity.
+CDN modules are always in the map: changing them changes the lock and reloads
+the page.
 
 ### Experimental Surface replacement
 

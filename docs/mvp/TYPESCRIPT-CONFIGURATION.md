@@ -1,7 +1,15 @@
 # TypeScript configuration contract
 
-The first Surface MVP uses one fixed analysis profile, `elnor-mvp-fixed`, shared
-by the checker and language service. It does **not** load `tsconfig.json`.
+Surface uses one fixed analysis profile, `elnor-browser-v2`, shared by the
+checker and language service. It does **not** load `tsconfig.json`. It was
+called `elnor-mvp-fixed` until imports started resolving packages, and
+`elnor-browser-v1` until packages could be Elnor libraries: every resolver
+resolves imports from ESM files in ESM mode and adds the custom conditions
+`elnor` and `browser`, in that order, so types come from the same package
+files that are bundled for the browser (see
+[npm packages](NPM-PACKAGES-DESIGN.md)) and a library's `elnor` condition
+names the source every tool compiles (see
+[component libraries](COMPONENT-LIBRARIES-DESIGN.md)).
 Keeping that boundary explicit avoids promising configuration that standalone
 packaging and preview cannot yet honor.
 

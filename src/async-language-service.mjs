@@ -3,11 +3,11 @@
 import path from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {sourceKey} from './source-identity.mjs';
-import {createDocumentStore} from './document-store.mjs';
+import {createDocumentStore,diskPath} from './document-store.mjs';
 import {describeTypeScriptConfiguration} from './typescript-configuration.mjs';
 
 function failure(name, message) { return Object.assign(new Error(message), {name}); }
-const queryMethods = new Set(['diagnostics', 'definitions', 'completions', 'rename', 'format']);
+const queryMethods = new Set(['diagnostics', 'javascriptDiagnostics', 'projectRoots', 'surfaceRuns', 'classificationInputs', 'definitions', 'hover', 'completions', 'rename', 'format']);
 export function isDiscardedResponse(error) {
   return ['StaleResponseError', 'CancelledError', 'WorkerRestartedError', 'DisposedError'].includes(error?.name);
 }
@@ -87,7 +87,7 @@ export function createAsyncLanguageService({root = process.cwd(), workerFactory}
   function open(file, source) {
     if (disposed) throw failure('DisposedError', 'Language client is disposed');
     file = path.resolve(root, file);
-    if (typeof source !== 'string' || (!file.endsWith('.eln') && !/\.[cm]?tsx?$/.test(file))) throw Error('Expected a Surface or TypeScript document');
+    if (typeof source !== 'string' || (!file.endsWith('.eln') && !/\.(?:[cm]?tsx?|[cm]?jsx?)$/.test(file))) throw Error('Expected a Surface, TypeScript or JavaScript document');
     if (store.get(file)?.source === source&&store.isAcknowledged(file)) return;
     store.open(file,source);epoch++;
     invalidate('StaleResponseError', 'Workspace changed during analysis');
@@ -102,7 +102,7 @@ export function createAsyncLanguageService({root = process.cwd(), workerFactory}
   }
   function invalidateDisk(file) {
     if (disposed) throw failure('DisposedError', 'Language client is disposed');
-    if (typeof file !== 'string' || !/\.(?:ts|tsx|mts|cts)$/.test(file)) throw Error('Expected a TypeScript disk path');
+    if (!diskPath(file)) throw Error('Expected a Surface, TypeScript or JavaScript disk path, a package.json or an absolute path');
     file = path.resolve(root, file); epoch++;
     invalidate('StaleResponseError', 'Disk dependencies changed during analysis');
     if (active?.ready) active.worker.postMessage({type: 'disk', file, epoch});

@@ -1,0 +1,43 @@
+body {
+  margin: 0;
+  background: #f8f6ef;
+  color: #173b34;
+  font: 1rem/1.6 Inter, sans-serif;
+}
+
+main {
+  max-width: 38rem;
+  margin: 10vh auto;
+  padding: 0 1.5rem;
+}
+
+h1 {
+  font: 3rem/1.1 Georgia, serif;
+}
+
+.feedback {
+  margin: 2rem 0 1rem;
+  padding: 1.5rem;
+  border-top: 2px solid #26604f;
+  background: #e5eee5;
+}
+
+.feedback .icon-compass {
+  margin: 0;
+  font-size: 2rem;
+}
+
+.feedback button {
+  margin-right: 0.5rem;
+  padding: 0.5rem 1.5rem;
+  border: 1px solid #26604f;
+  border-radius: 0.3rem;
+  background: #fff;
+  color: inherit;
+  cursor: pointer;
+}
+
+.feedback button:hover {
+  background: #173b34;
+  color: #fff;
+}

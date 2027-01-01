@@ -1,4 +1,5 @@
-import test from 'node:test';
+import test,{after} from 'node:test';
+import {temporaryDirectory,removeTemporaryDirectories} from './file-system-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,13 +23,13 @@ const cases = [
 ];
 for (const [code, ui, token] of cases) {
   test(`CLI/editor contract parity: ${code} (${ui.split('\n')[0]})`, t => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'elnor-parity-'));
+    const root = temporaryDirectory(path.join(os.tmpdir(), 'elnor-parity-'));
     t.after(() => fs.rmSync(root, {recursive: true, force: true}));
     const child = path.join(root, 'Badge.eln');
     const parent = path.join(root, 'Screen.eln');
     const source = `import Badge from "./Badge.eln";\r\ncomponent Screen() {\r\n  // Unicode: café 😀\r\n  ui {\r\n    ${ui.replaceAll('\n', '\r\n')}\r\n  }\r\n}`;
     const graph = new Map([[child, parseSurface(childSource, child)], [parent, parseSurface(source, parent)]]);
-    const cli = typecheckGraph(graph, path.join(root, 'check')).filter(d => d.file === parent && d.code.startsWith('ELN-'));
+    const cli = typecheckGraph(graph).filter(d => d.file === parent && d.code.startsWith('ELN-'));
     assert.ok(cli.some(d => d.code === code), `CLI must exercise ${code}`);
     const service = createSurfaceLanguageService({root});
     t.after(() => service.dispose());
@@ -88,3 +89,6 @@ test('shared contract diagnostics reach the asynchronous editor boundary', async
   assert.equal(service.isCurrent(snapshot), false);
   assert.deepEqual((await service.query('diagnostics', ['Screen.eln'])).value, []);
 });
+
+// Whatever temporary directory a test above made and did not remove.
+after(removeTemporaryDirectories);

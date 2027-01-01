@@ -1,0 +1,13 @@
+page catalog(branch: Branch)
+
+import { book, catalog } from "./paths.js";
+
+component Catalog(branch: string) {
+  ui {
+    h1 "Catalog"
+    p branch
+    a href=(book({branch, isbn: "00123"}, {format: "compact"})) "Compact edition"
+    a href=(book({branch, isbn: "00123"}, {format: "full"})) "Full edition"
+    a href=(catalog("central")) "Central branch"
+  }
+}

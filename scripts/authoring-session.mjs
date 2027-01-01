@@ -6,7 +6,10 @@ import {createHash} from 'node:crypto';
 import {readSurfaceGraph} from '../src/project-check.mjs';
 import {typecheckGraph} from '../src/checker.mjs';
 import {emitGraph} from '../src/compiler.mjs';
-import {sourceKey} from '../src/source-identity.mjs';
+import {sourceKey,nameLibraryFiles,runProject} from '../src/source-identity.mjs';
+import {projectRoot} from '../src/project-file.mjs';
+import {libraryFailure} from '../src/project-build.mjs';
+import {withComponentImports} from '../src/component-imports.mjs';
 import {createServer} from '../src/server.mjs';
 import {formatAuthoringDiagnostics,authoringRecovery} from './authoring-diagnostics.mjs';
 
@@ -51,18 +54,30 @@ export function createAuthoringSession(workspace=defaultWorkspace){
     }
     requireSession();return {workspace,commandDirectory:root,previewCommand:'npm run authoring -- preview',created,preserved};
   }
+  // The session's entry, and the project it belongs to (or the workspace).
+  const entryFile=()=>path.join(workspace,'App.eln'),project=()=>projectRoot(entryFile())??workspace;
   function check(){
     requireSession();
-    const {graph,sources,diagnostics}=readSurfaceGraph(path.join(workspace,'App.eln'));
-    if(!diagnostics.length)diagnostics.push(...typecheckGraph(graph,path.join(ownedOutput(),'check')));
-    return {workspace,graph,sources,diagnostics};
+    // One library cache for the run (component-library.mjs), which names
+    // the project a package's file is told from, as check:project does.
+    const libraries=new Map();
+    runProject(libraries,project());
+    const {graph,sources,diagnostics}=readSurfaceGraph(entryFile(),{libraries});
+    // Emission reads the component records that the check resolved.
+    let components;
+    if(!diagnostics.length)diagnostics.push(...typecheckGraph(graph,{libraries,onComponents:value=>{components=value;}}));
+    // A library's files are named by package, as check:project names them.
+    const named=nameLibraryFiles(diagnostics,sources,{libraries,root:project()});
+    return {workspace,graph:components?withComponentImports(graph,components):graph,sources:named.sources,diagnostics:named.diagnostics,libraries};
   }
   function build(){
     const checked=check();
     if(checked.diagnostics.length)throw Object.assign(Error('Authoring source has diagnostics; preview was not updated'),{
       diagnostics:checked.diagnostics,sources:checked.sources,previewAvailable:fs.existsSync(path.join(output,'index.html')),
     });
-    const emitted=emitGraph(checked.graph,ownedOutput());
+    let emitted;
+    try{emitted=emitGraph(checked.graph,ownedOutput(),{entry:entryFile(),libraries:checked.libraries});}
+    catch(error){throw libraryFailure(error,error.sources,checked.libraries,project());}
     const entry=emitted.components.find(component=>sourceKey(component.source)===sourceKey(path.join(workspace,'App.eln')));
     if(!entry)throw Error('Authoring entry is missing from the emitted graph');
     const style=fs.readFileSync(path.join(workspace,'style.css'),'utf8'),builtAt=new Date().toISOString();

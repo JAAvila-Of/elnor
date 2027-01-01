@@ -4,6 +4,7 @@ import {scope,literalText,literalButton} from '../src/runtime.mjs';
 import {generate} from '../src/compiler.mjs';
 import {parseSurface} from '../src/parser.mjs';
 import {setupDOM,FakeNode} from './fake-dom.mjs';
+import {importGenerated} from './generated-module.mjs';
 
 for(const kind of ['text','button']){
   const make=(root,value,owner,run=()=>{})=>kind==='text'
@@ -75,7 +76,7 @@ test('generated literals preserve escapes, template text, numbers and null witho
   setupDOM();
   const source='component App() {\n ui {\n section {\n h1 "quote\\\" \\u0061"\n p `template`\n span 1e2\n small null\n strong (true)\n }\n }\n}\n';
   const output=generate(parseSurface(source,'Literals.eln'),{runtimeImport:new URL('../src/runtime.mjs',import.meta.url).href});
-  const {mount}=await import('data:text/javascript,'+encodeURIComponent(output));
+  const {mount}=await importGenerated(output);
   const root=new FakeNode('root'),stop=mount(root,{});
   assert.equal(root.textContent,'quote" atemplate100true');stop();assert.equal(root.childNodes.length,0);
 });
@@ -84,7 +85,7 @@ test('generated shadowed undefined and nonliteral expressions retain evaluation'
   setupDOM();
   const source='component App(undefined: string) {\n ui {\n section {\n span undefined\n p ("a" + "b")\n }\n }\n}\n';
   const output=generate(parseSurface(source,'Dynamic.eln'),{runtimeImport:new URL('../src/runtime.mjs',import.meta.url).href});
-  const {mount}=await import('data:text/javascript,'+encodeURIComponent(output));
+  const {mount}=await importGenerated(output);
   const root=new FakeNode('root'),stop=mount(root,{undefined:'defined'});
   assert.equal(root.textContent,'definedab');stop();assert.equal(root.childNodes.length,0);
 });

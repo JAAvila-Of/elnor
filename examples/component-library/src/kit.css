@@ -1,0 +1,18 @@
+.kit-button {
+  border: 1px solid #94a3b8;
+  border-radius: 6px;
+  padding: 6px 14px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.kit-button-primary {
+  border-color: #1d4ed8;
+  background-color: #1d4ed8;
+  color: #ffffff;
+}
+
+.kit-button-quiet {
+  background-color: transparent;
+  color: inherit;
+}

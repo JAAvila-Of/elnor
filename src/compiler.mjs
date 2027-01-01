@@ -2,6 +2,7 @@ import {analyzeRegion,analyzeSequentialRegion,attachRegion} from './region-compi
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { getTs } from './typescript.mjs';
 import { parseSurface } from './parser.mjs';
@@ -9,14 +10,17 @@ import { typecheckGraph } from './checker.mjs';
 import { validateComponent } from './component-validation.mjs';
 import { bindSource } from './binding-analysis.mjs';
 import { projectSurface } from './language-projection.mjs';
-import { runtimeModulePaths } from './import-validation.mjs';
-import { createModulePlanner } from './module-plan.mjs';
+import { runtimeModulePaths, readImportBindings, importLocation } from './import-validation.mjs';
+import { createModulePlanner, packagePrefix, isRemoteSpecifier, stylesheetExtension } from './module-plan.mjs';
+import {bundlePackages,packageWarnings} from './package-bundle.mjs';
 import {moduleGraphRevision,sharedModuleUrl} from './module-revision.mjs';
 import {proveRenderModule} from './render-module-proof.mjs';
 import {proveDerivedListReplacement} from './surface-hot-proof.mjs';
 import {componentHotContract,hotContract} from './hot-contract.mjs';
+import {surfaceSpecifiersThrough,surfaceFilesReachedBy,withComponentImports,renderedComponentImports} from './component-imports.mjs';
 import {managedGeneratorBody} from './managed-action-lowering.mjs';
-import {sourceKey,surfaceRecords,surfaceOutputs,moduleSpecifier,sourcePath,sourceImport} from './source-identity.mjs';
+import {sourceKey,surfaceRecords,surfaceOutputs,moduleSpecifier,sourcePath,sourceImport,projectPath,packageInput,runProject} from './source-identity.mjs';
+import {classifySpecifier,librariesOf} from './component-library.mjs';
 const ts=getTs();
 const ROOT=fileURLToPath(new URL('..',import.meta.url));
 export const EXAMPLES=path.join(ROOT,'examples/components');
@@ -117,6 +121,7 @@ function hasAria(nodes){return nodes.some(n=>n.ariaPressedExpr!==undefined||n.ar
 function hasDisabled(nodes){return nodes.some(n=>n.disabledExpr!==undefined||(n.children&&hasDisabled(n.children)));}
 function hasFieldError(nodes){return nodes.some(n=>n.errorExpr!==undefined||(n.children&&hasFieldError(n.children)));}
 function disabledLiteral(code){if(code===undefined)return undefined;const sf=ts.createSourceFile('disabled.ts',`(${code});`,ts.ScriptTarget.Latest,true);let n=sf.statements[0]?.expression;while(n&&ts.isParenthesizedExpression(n))n=n.expression;return n?.kind===ts.SyntaxKind.TrueKeyword?true:n?.kind===ts.SyntaxKind.FalseKeyword?false:undefined;}
+function hasLinks(nodes){return nodes.some(n=>n.hrefExpr!==undefined||(n.children&&hasLinks(n.children)));}
 function hasClasses(nodes){return nodes.some(n=>n.classExpr!==undefined||(n.children&&hasClasses(n.children)));}
 function classLiteral(code){if(code===undefined)return undefined;const sf=ts.createSourceFile('class.ts',`(${code});`,ts.ScriptTarget.Latest,true);let n=sf.statements[0]?.expression;while(n&&ts.isParenthesizedExpression(n))n=n.expression;return n&&(ts.isStringLiteral(n)||ts.isNoSubstitutionTemplateLiteral(n))?n.text:undefined;}
 // Action group options are emitted only when the group declares them.
@@ -124,12 +129,36 @@ function groupOptions(group){
   const options=['capacity','timeout','debounce'].filter(name=>group[name]!==null).map(name=>`${name}: ${group[name]}`);
   return options.length?`, {${options.join(', ')}}`:'';
 }
-function generateLegacy(ir,{moduleImports=new Map(),componentImports,detachedImports=new Set(),runtimeImport='./runtime.mjs',durableRuntimeImport='./durable-runtime.mjs',hot=false,hotLists,hotChild=false}={}){
-  const diagnostics=validateComponent(ir);
+// The bindings of an import that name components, its value bindings that do
+// not and that the generated code reads (values), and its value bindings that
+// it never reads (unread): default, named or namespace, each elided by
+// TypeScript. A type-only binding is none of them. An unread binding, like a
+// component, is no reason to evaluate a module without side effects. names
+// lists a record's names, or the header import declaration's identifiers, of
+// ir.
+function importNames(names,ir){
+  if(!Array.isArray(names)){
+    const clause=names.importClause,bindings=clause?.namedBindings;
+    names=clause&&!clause.isTypeOnly?[clause.name,...(!bindings?[]:ts.isNamespaceImport(bindings)?[bindings.name]:bindings.elements.filter(element=>!element.isTypeOnly).map(element=>element.name))].filter(Boolean):[];
+  }else names=names.filter(name=>!name.typeOnly);
+  const local=name=>name.local??name.text,componentNames=ir.componentNames??new Set();
+  const components=names.filter(name=>componentNames.has(local(name)));
+  const others=names.filter(name=>!componentNames.has(local(name)));
+  return {components,values:others.filter(name=>readBindings(ir).has(local(name))),unread:others.filter(name=>!readBindings(ir).has(local(name)))};
+}
+// The import bindings an IR's generated code reads, by the elision that
+// decides its runtime imports. An IR is never changed in place.
+const bindingReads=new WeakMap();
+function readBindings(ir){
+  if(!bindingReads.has(ir))bindingReads.set(ir,readImportBindings(projectSurface(ir.source,ir.filename)));
+  return bindingReads.get(ir);
+}
+function generateLegacy(ir,{moduleHost,moduleImports=new Map(),sideEffectFree=new Set(),componentImports,detachedImports=new Set(),runtimeImport='./runtime.mjs',durableRuntimeImport='./durable-runtime.mjs',hot=false,hotLists,hotChild=false,sourceName=file=>file}={}){
+  const diagnostics=validateComponent(ir,{moduleHost});
   if(diagnostics.length)throw Object.assign(new Error(diagnostics.map(d=>`${d.code}: ${d.message}`).join('\n')),{diagnostics});
   const ordinaryPaths=runtimeModulePaths(projectSurface(ir.source,ir.filename));
   for(const imp of ir.imports.filter(imp=>!imp.path.endsWith('.eln')&&ordinaryPaths.has(imp.path))){
-    if(!moduleImports.has(imp.path))throw Error('ELN-IMPORT-RUNTIME: Use emitGraph to package local ESM dependencies before generating runtime imports');
+    if(!moduleImports.has(imp.path)&&!sideEffectFree.has(imp.path))throw Error('ELN-IMPORT-RUNTIME: Use emitGraph to package local ESM dependencies before generating runtime imports');
   }
   const fresh=nameAllocator(ir.source);
   const helpers=Object.fromEntries(['props','state','calc','emit','target','handlers','slots','root','scope'].map(name=>[name,fresh(name)]));
@@ -142,7 +171,7 @@ function generateLegacy(ir,{moduleImports=new Map(),componentImports,detachedImp
   // owners, reads a key that keeps its identity while every element is equal.
   const stateOwners=new Set(groups.flatMap(group=>group.owners.map(owner=>owner.name)).filter(name=>ir.states.some(state=>state.name===name)));
   const ownerKeys=new Map(groups.filter(group=>group.owners.length!==1||group.owners[0].name===null).map(group=>[group.name,fresh('ownerKey')]));
-  const runtime=Object.fromEntries([...(hasForm(ir.ui)?['formBinding']:[]),...(hasFieldError(ir.ui)?['fieldErrorBinding']:[]),...(hasAria(ir.ui)?['setAriaBoolean','ariaBooleanBinding']:[]),...(hasDisabled(ir.ui)?['setDisabled','disabledBinding']:[]),...(hasSelect(ir.ui)?['select']:[]),...(hasCheckbox(ir.ui)?['checkbox']:[]),...(hasTextarea(ir.ui)?['textarea']:[]),...(hasClasses(ir.ui)?['setClass','classBinding']:[]),...(hotLists?['runRegionUntracked']:[]),'cell','computed','uninitializedBinding','element','rootElement','text','button','literalText','literalButton','input','when','repeat','mountBoundary','renderComponent','createComponentRoot','renderSlot'].map(name=>[name,fresh(`runtime_${name}`)]));
+  const runtime=Object.fromEntries([...(hasForm(ir.ui)?['formBinding']:[]),...(hasFieldError(ir.ui)?['fieldErrorBinding']:[]),...(hasAria(ir.ui)?['setAriaBoolean','ariaBooleanBinding']:[]),...(hasDisabled(ir.ui)?['setDisabled','disabledBinding']:[]),...(hasSelect(ir.ui)?['select']:[]),...(hasCheckbox(ir.ui)?['checkbox']:[]),...(hasTextarea(ir.ui)?['textarea']:[]),...(hasLinks(ir.ui)?['linkBinding']:[]),...(hasClasses(ir.ui)?['setClass','classBinding']:[]),...(hotLists?['runRegionUntracked']:[]),'cell','computed','uninitializedBinding','element','rootElement','text','button','literalText','literalButton','input','when','repeat','mountBoundary','renderComponent','createComponentRoot','renderSlot'].map(name=>[name,fresh(`runtime_${name}`)]));
   if(groups.length)runtime.createActionGroup=fresh('runtime_createActionGroup');
   if(stateOwners.size)runtime.actionOwnerCell=fresh('runtime_actionOwnerCell');
   if(ownerKeys.size)runtime.actionOwnerKey=fresh('runtime_actionOwnerKey');
@@ -165,12 +194,13 @@ function generateLegacy(ir,{moduleImports=new Map(),componentImports,detachedImp
       :call('bindHelper',ts.factory.createIdentifier(managedFactories.get(member.name))));
     // A member sees its own group through the invocation, which owns the signal.
     if(action.group)locals.set(action.group,()=>call('bindGroup',ts.factory.createIdentifier(action.group)));
-    const implementation=action.group
-      ?`function* (${action.params}) ${managedGeneratorBody(action,{lease,fresh})}`
-      :action.functionSource.replace(/^(async )?function [^(]+/,(_,asyncKeyword='')=>`${asyncKeyword}function `);
-    // The property key names the function for stack traces without adding a
-    // binding that would shadow the action inside its own body.
-    return fragment(`function ${managedFactories.get(action.name)}(${lease}) { return {${action.name}: ${implementation}}.${action.name}; }`,locals,'statement');
+    // A generator method gives Bun a frame name without introducing a local
+    // binding that would shadow the public action. Keep ordinary helpers as
+    // function expressions (including their prototype) with an inferred name.
+    const property=action.group
+      ?`*${action.name}(${action.params}) ${managedGeneratorBody(action,{lease,fresh})}`
+      :`[${JSON.stringify(action.name)}]: ${action.functionSource.replace(/^(async )?function [^(]+/,(_,asyncKeyword='')=>`${asyncKeyword}function `)}`;
+    return fragment(`function ${managedFactories.get(action.name)}(${lease}) { return {${property}}.${action.name}; }`,locals,'statement');
   }):[];
   // A durable member reads its operation at mount, builds the request when it
   // is called, and resumes its body after the awaited call when the outcome
@@ -187,13 +217,30 @@ function generateLegacy(ir,{moduleImports=new Map(),componentImports,detachedImp
   const header=ts.createSourceFile('header.ts',ir.header,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
   const ordinaryImports=header.statements.filter(node=>ts.isImportDeclaration(node)&&!node.moduleSpecifier.text.endsWith('.eln')).map(node=>{
     const text=node.getText(header),specifier=node.moduleSpecifier,target=moduleImports.get(specifier.text);
+    // A stylesheet import feeds the build's stylesheet and leaves no JavaScript.
+    if(target===null)return '';
+    // Components imported by name are imported from their own modules, like
+    // default imports; the module they came through keeps the other names,
+    // or is imported bare for its side effects, or not at all without any.
+    // A binding the code never reads is left out, as TypeScript elides it.
+    const {components,values,unread}=importNames(node,ir);
+    if(unread.length&&!components.length&&!values.length)return '';
+    if(components.length){
+      if(!values.length)return sideEffectFree.has(specifier.text)?'':`import ${JSON.stringify(target)};`;
+      const named=values.filter(name=>ts.isImportSpecifier(name.parent)).map(name=>name.parent.getText(header));
+      const bindings=[...values.filter(name=>!ts.isImportSpecifier(name.parent)).map(name=>name.parent===node.importClause?name.text:name.parent.getText(header)),...(named.length?[`{${named.join(', ')}}`]:[])];
+      // The value import is elided when its names are only used as types; a
+      // module with side effects is still evaluated here.
+      const evaluated=sideEffectFree.has(specifier.text)?'':`import ${JSON.stringify(target)};\n`;
+      return `${evaluated}import ${bindings.join(', ')} from ${JSON.stringify(target)};`;
+    }
     return target?text.slice(0,specifier.getStart(header)-node.getStart(header))+JSON.stringify(target)+text.slice(specifier.end-node.getStart(header)):text;
   });
   const guardDeclarations=[];
   const sentinels=(bindings,kind)=>bindings.map(binding=>{
     const guard=fresh(`guard_${kind}_${binding.name}`);
     guardDeclarations.push(`const ${guard} = /* @__PURE__ */ ${runtime.uninitializedBinding}(${JSON.stringify({
-      binding:binding.name,kind,file:ir.filename,...binding.nameSpan,
+      binding:binding.name,kind,file:sourceName(ir.filename),...binding.nameSpan,
     })});`);
     return `[${JSON.stringify(binding.name)}]: ${guard}`;
   }).join(',');
@@ -263,7 +310,9 @@ function generateLegacy(ir,{moduleImports=new Map(),componentImports,detachedImp
       }
       if(n.kind==='text'){
         const literal=isPrimitiveCaption(n.expr);
-        lines.push(`${indent}${n.classExpr!==undefined||n.disabledExpr!==undefined?'const '+unique+' = ':''}${literal?runtime.literalText:runtime.text}(${parent},${JSON.stringify(n.tag)},${literal?'':'()=>'}(${literal?n.expr:fragment(n.expr,locals)}),${owner});`);if(n.classExpr!==undefined){const literalClass=classLiteral(n.classExpr);lines.push(literalClass!==undefined?`${indent}${runtime.setClass}(${unique},${JSON.stringify(literalClass)});`:`${indent}${runtime.classBinding}(${unique},()=>(${fragment(n.classExpr,locals)}),${owner});`);}continue;
+        lines.push(`${indent}${n.hrefExpr!==undefined||n.classExpr!==undefined||n.disabledExpr!==undefined?'const '+unique+' = ':''}${literal?runtime.literalText:runtime.text}(${parent},${JSON.stringify(n.tag)},${literal?'':'()=>'}(${literal?n.expr:fragment(n.expr,locals)}),${owner});`);
+        if(n.hrefExpr!==undefined)lines.push(`${indent}${runtime.linkBinding}(${unique},()=>(${fragment(n.hrefExpr,locals)}),${owner});`);
+        if(n.classExpr!==undefined){const literalClass=classLiteral(n.classExpr);lines.push(literalClass!==undefined?`${indent}${runtime.setClass}(${unique},${JSON.stringify(literalClass)});`:`${indent}${runtime.classBinding}(${unique},()=>(${fragment(n.classExpr,locals)}),${owner});`);}continue;
       }
       if(n.kind==='input'){
         const hotTextField=hot&&!hotChild&&(!n.tag||n.tag==='textarea');
@@ -450,9 +499,12 @@ function scalarHotContract(ir,collections){
   return componentHotContract(ir);
 }
 
-function hotExperiment(ir,plan,sources){
+function hotExperiment(ir,plan,sources,inert=()=>false){
   if(plan.mode!=='blueprint'||!ir.states.length)return undefined;
-  if(!plan.lists.length&&ir.imports.length===0){
+  // The component records resolveComponentImports creates carry no names, so
+  // the fallback is live: inert receives them for those imports.
+  const imports=own=>own.imports.filter(imp=>!inert(own,imp.names??[],imp.path));
+  if(!plan.lists.length&&imports(ir).length===0){
     const root=scalarHotContract(ir);
     return root?{contract:hotContract([root])}:undefined;
   }
@@ -476,7 +528,7 @@ function hotExperiment(ir,plan,sources){
     if(keyParts[0]!==list.variable||keyParts.length>2||!keyParts.every(part=>/^[A-Za-z_]\w*$/.test(part)))return undefined;
     if(collections.has(list.collection)||!ir.states.some(state=>state.name===list.collection))return undefined;
     const childKey=sourceKey(sourceImport(ir.filename,dependency.path)),child=sources.get(childKey);
-    if(!child||child.imports.length)return undefined;
+    if(!child||imports(child).length)return undefined;
     const leaf=scalarHotContract(child);
     if(!leaf)return undefined;
     const name=list.collection;
@@ -486,7 +538,7 @@ function hotExperiment(ir,plan,sources){
     usedImports.add(dependency);
     owners.push({name,placement:[name,list.variable,list.key,row.name,row.props.map(p=>[p.name,p.expr])],leaf});
   }
-  if(usedImports.size!==ir.imports.length)return undefined;
+  if(usedImports.size!==imports(ir).length)return undefined;
   const root=scalarHotContract(ir,collections);
   if(!root)return undefined;
   // Layout order may change without changing which collection owns each row.
@@ -495,37 +547,238 @@ function hotExperiment(ir,plan,sources){
 }
 // regionBackend: false compiles every component with the general renderer,
 // the reference that region behavior is compared against.
-function prepareGraph(graph,{hotEntry,regionBackend=false}={}){
-  const planner=createModulePlanner(),files=new Map(),records=surfaceRecords(graph),components=surfaceOutputs(records);
+// Bundles the packages a graph imports and returns their code. dir is a fresh
+// scratch directory owned by the caller; without one a temporary directory is
+// used and removed. A failed bundle throws with diagnostics at the imports.
+// No library module is ever among them (the planner compiles a library as
+// source); a library's stylesheets and assets are, as local ones are, and are
+// source too (libraries: the run's library cache), wherever they live.
+function bundleGraphPackages(imports,{mode='production',dir,cache,root,projectRoot,onDependency,order=[],origins={},libraries=new Map()}={}){
+  if(!imports.length)return {entries:new Map(),code:new Map(),inputs:[],warnings:[],stylesheets:order.filter(item=>item.url!==undefined)};
+  // A cached bundle is reused while the imports, the installed packages (as
+  // the lockfile and package.json describe them) and every package source
+  // outside node_modules, such as a workspace package, are unchanged.
+  const key=packageBundleKey(imports,{mode,root,projectRoot,onDependency,order,origins,libraries}),cached=cache?.entry;
+  if(cached?.key===key&&[...cached.sources].every(([file,digest])=>fileDigest(file)===digest)){
+    for(const file of cached.sources.keys())onDependency?.({file,kind:'file'});
+    return {...cached.result, warnings: packageWarnings(cached.result.warningRecords, imports)};
+  }
+  const scratch=dir??fs.mkdtempSync(path.join(os.tmpdir(),'elnor-packages-'));
+  try{
+    if(cache)cache.runs=(cache.runs??0)+1;
+    const result=bundlePackages(imports,{outdir:scratch,mode,order,origins,root:projectRoot,libraries:librariesOf(libraries)});
+    const sources=packageSources(result.inputs,libraries);
+    // Observed even when bundling fails, so fixing a workspace package recovers.
+    for(const file of sources.keys())onDependency?.({file,kind:'file'});
+    if(result.errors.length)throw Object.assign(new Error(result.errors.map(error=>`${error.code}: ${error.message}`).join('\n')),{diagnostics:result.errors});
+    // Modules are text; stylesheets, fonts and images keep their bytes.
+    const bundled={...result,code:new Map(result.files.map(file=>[file,file.endsWith('.mjs')?fs.readFileSync(path.join(scratch,file),'utf8'):fs.readFileSync(path.join(scratch,file))]))};
+    if (cache) {
+      const {warnings, ...reusable} = bundled;
+      cache.entry = {key, sources, result: reusable};
+    }
+    return bundled;
+  }finally{if(!dir)fs.rmSync(scratch,{recursive:true,force:true});}
+}
+// The bundled files that are no package's (packageInput, the one test of
+// every tool, asked from the run's project): the application's own
+// stylesheets and assets, wherever the application lives, a linked
+// workspace package's sources, and a library's files wherever they are,
+// with the package.json that decides how they resolve, by content digest.
+function packageSources(inputs,libraries){
+  const sources=new Map();
+  for(const file of inputs){
+    if(packageInput(sourcePath(file),libraries))continue;
+    sources.set(file,fileDigest(file));
+    for(let current=path.dirname(file);;current=path.dirname(current)){
+      const manifest=path.join(current,'package.json');
+      if(fs.existsSync(manifest)){sources.set(manifest,fileDigest(manifest));break;}
+      if(path.dirname(current)===current)break;
+    }
+  }
+  return sources;
+}
+const lockfiles=['package-lock.json','npm-shrinkwrap.json','yarn.lock','pnpm-lock.yaml','bun.lock','bun.lockb'];
+const fileDigest=file=>{try{return createHash('sha256').update(fs.readFileSync(file)).digest('hex');}catch{return 'missing';}};
+function packageBundleKey(imports,{mode,root,projectRoot,onDependency,order=[],origins={},libraries=new Map()}){
+  const hash=createHash('sha256');
+  // Bundles name their inputs relative to the project root, and a library's
+  // files by the copies of each library the run holds (libraryFileName).
+  hash.update(JSON.stringify(projectRoot??null));
+  hash.update(JSON.stringify(librariesOf(libraries).map(({packageDir,packageName,version})=>[packageDir,packageName,version??null]).sort()));
+  const data=['image','font'].filter(kind=>(origins[kind]??[]).includes('data:'));
+  hash.update(JSON.stringify([mode,imports.map(record=>[record.resolveDir,record.specifier,record.binding??'named',record.entries?.[mode]??null]).sort(),order,data]));
+  if(root){
+    hash.update(fileDigest(path.join(root,'package.json')));
+    // The nearest lockfile from the project root upwards, so a workspace
+    // root's lockfile counts. Every probe is observed, present or not.
+    search:for(let current=root;;current=path.dirname(current)){
+      for(const name of lockfiles){
+        const file=path.join(current,name);onDependency?.({file,kind:'file'});
+        if(fs.existsSync(file)){hash.update(file+'\0'+fileDigest(file));break search;}
+      }
+      if(path.dirname(current)===current)break;
+    }
+  }
+  return hash.digest('hex');
+}
+// The package imports a checked graph reaches, from Surface files and local
+// modules (a library's included). libraries: the run's library cache.
+function planGraph(graph,{libraries,modules}={}){
+  const planner=createModulePlanner(modules,{libraries});
+  for(const ir of surfaceRecords(graph)){
+    const paths=runtimeModulePaths(projectSurface(ir.source,ir.filename));
+    for(const imp of ir.imports.filter(imp=>!imp.path.endsWith('.eln')&&paths.has(imp.path)))planner.include(imp.path,ir.filename,importLocation(ir,imp),imp.binding);
+  }
+  return planner;
+}
+export function graphPackageImports(graph,options){return planGraph(graph,options).packages();}
+// The CDN URLs a checked graph imports, from Surface files and local modules.
+export function graphRemoteImports(graph,options){return planGraph(graph,options).remotes();}
+// The Surface files of the graph that the application renders: those reached
+// through component imports from the entry. Without an entry, from every file
+// that no local module names and that no such file reaches. A component that
+// local modules re-export but nothing renders is discovered and checked, and
+// contributes nothing to the build. Emitting a graph whose named imports from
+// such modules were never resolved is an error. A library's index is such a
+// module (libraries: the run's library cache).
+function renderedGraph(graph,entry,libraries){
+  // A component imported by name and never rendered is not a child anywhere
+  // the build looks: graph, stylesheets, region and hot proofs.
+  const all=surfaceRecords(graph).map(renderedComponentImports),sources=new Map(all.map(ir=>[sourceKey(ir.filename),ir])),named=new Set(),reexported=new Map();
+  for(const ir of all)for(const imp of ir.imports){
+    if(imp.path.endsWith('.eln'))continue;
+    let module;
+    if(/^\.\.?\//.test(imp.path))module=sourceImport(ir.filename,imp.path);
+    else{
+      const library=classifySpecifier(imp.path,ir.filename,{cache:libraries});
+      if(library?.kind!=='library')continue;
+      module=library.file;
+    }
+    const key=sourceKey(module);
+    if(!reexported.has(key))reexported.set(key,surfaceSpecifiersThrough(module,{libraries,
+      from:/^\.\.?\//.test(imp.path)?{importer:ir.filename,specifier:imp.path}:undefined}));
+    const surfaces=reexported.get(key);
+    for(const surface of surfaces)named.add(sourceKey(surface));
+    if(surfaces.length&&!ir.componentNames&&(imp.names??[]).some(name=>!name.typeOnly&&name.imported!=='*'))
+      throw Error(`ELN-COMPONENT-UNRESOLVED: ${ir.filename} imports names from ${imp.path} that were never resolved; check the graph with typecheckGraph first`);
+  }
+  const closure=roots=>{
+    const reached=new Set(),visit=ir=>{
+      if(!ir||reached.has(ir))return;reached.add(ir);
+      for(const imp of ir.imports)if(imp.path.endsWith('.eln')&&!imp.typeOnly)visit(sources.get(sourceKey(sourceImport(ir.filename,imp.path))));
+    };
+    roots.forEach(visit);return reached;
+  };
+  let roots;
+  if(entry!==undefined){
+    roots=(Array.isArray(entry)?entry:[entry]).map(file=>{
+      const record=sources.get(sourceKey(file));
+      if(!record)throw Error(`ELN-SURFACE-GRAPH: Missing entry '${file}' in the emission graph`);
+      return record;
+    });
+  }else{
+    const throughModules=closure([...named].map(key=>sources.get(key)));
+    roots=all.filter(ir=>!throughModules.has(ir));
+  }
+  const rendered=closure(roots);
+  return {sources,roots,rendered,records:all.filter(ir=>rendered.has(ir))};
+}
+// libraries: the run's library cache (component-library.mjs). The graph's
+// library imports are classified (renderedGraph) before anything is named, so
+// every file of a library is named by its package.
+function prepareGraph(graph,{modules,entry,hotEntry,regionBackend=false,packages,root,libraries=new Map()}={}){
+  // What is a package's file is asked from the project (runProject), which
+  // the check that came before named; a caller that emits without one
+  // names it by the root it gives.
+  if(root!==undefined&&runProject(libraries)===undefined)runProject(libraries,root);
+  const {sources,roots,rendered,records}=renderedGraph(graph,entry,libraries);
+  const planner=createModulePlanner(modules,{root,libraries}),files=new Map(),components=surfaceOutputs(records,{root,libraries});
   const outputs=new Map(components.map(component=>[sourceKey(component.source),component]));
-  const sources=new Map(records.map(ir=>[sourceKey(ir.filename),ir]));
-  const regionPlans=new Map(records.map(ir=>[sourceKey(ir.filename),regionBackend?analyzeRegion(ir,{components:sources}):{eligible:false,failures:['region-backend-disabled']}])),ownedPlans=new Map(),required=new Set();
-  const requireChildren=plan=>{for(const c of plan.components??[]){const key=sourceKey(c.source);if(required.has(key))continue;required.add(key);const child=analyzeSequentialRegion(sources.get(key),{components:sources});if(!child.eligible)throw Error('ELN-REGION: owned child proof missing');ownedPlans.set(key,child);requireChildren(child);}};for(const plan of regionPlans.values())if(plan.eligible&&plan.mode==='sequential')requireChildren(plan);
+  const pure=new Map(records.map(ir=>[ir,new Set()]));
   function planImports(ir){
     const moduleImports=new Map(),paths=runtimeModulePaths(projectSurface(ir.source,ir.filename));
     for(const imp of ir.imports.filter(imp=>!imp.path.endsWith('.eln')&&paths.has(imp.path))){
-      const result=planner.include(imp.path,ir.filename);
+      // Beside its components, an import evaluates its module for the
+      // module's values and its own side effects; one without either is not
+      // imported.
+      const {components,values,unread}=importNames(imp.names??[],ir);
+      if((components.length||unread.length)&&planner.sideEffectFree(imp.path,ir.filename)){pure.get(ir).add(imp.path);if(!values.length)continue;}
+      const result=planner.include(imp.path,ir.filename,importLocation(ir,imp),imp.binding);
       if(result.errors.length)throw Object.assign(new Error(result.errors.map(error=>`${error.code}: ${error.message}`).join('\n')),{diagnostics:result.errors});
       moduleImports.set(imp.path,result.path);
     }
     return moduleImports;
   }
-  const planned=hotEntry?new Map(records.map(ir=>[ir,planImports(ir)])):undefined;
-  const sharedModules=planned?planner.files():undefined;
-  const moduleRevision=sharedModules?.size?moduleGraphRevision(
-    [...sharedModules].map(([file,code])=>[file,createHash('sha256').update(code).digest('hex')])):undefined;
-  const renderModuleProofs=moduleRevision?[...sharedModules].map(([file,code])=>({file,...proveRenderModule(code)})):undefined;
+  // Every import is planned before emission, so the package bundle is known
+  // when component and local module imports are rewritten.
+  const planned=new Map(records.map(ir=>[ir,planImports(ir)]));
+  // An import that names only components, or bindings never read, of a
+  // module without side effects emits nothing, as a default .eln import of
+  // each component: region and hot proofs then see only the component records.
+  // names are a record's names or a header import declaration.
+  const inert=(ir,names,specifier)=>{const {components,values,unread}=importNames(names,ir);return (components.length>0||unread.length>0)&&!values.length&&Boolean(pure.get(ir)?.has(specifier));};
+  const regionPlans=new Map(records.map(ir=>[sourceKey(ir.filename),regionBackend?analyzeRegion(ir,{components:sources,inert}):{eligible:false,failures:['region-backend-disabled']}])),ownedPlans=new Map(),required=new Set();
+  const requireChildren=plan=>{for(const c of plan.components??[]){const key=sourceKey(c.source);if(required.has(key))continue;required.add(key);const child=analyzeSequentialRegion(sources.get(key),{components:sources,inert});if(!child.eligible)throw Error('ELN-REGION: owned child proof missing');ownedPlans.set(key,child);requireChildren(child);}};for(const plan of regionPlans.values())if(plan.eligible&&plan.mode==='sequential')requireChildren(plan);
+  // Stylesheets apply in the order modules evaluate: depth first from the
+  // entry, in import statement order. Each package import ({id}) and each
+  // remote stylesheet ({url}) takes its place at its first evaluation, as an
+  // ES module does. A local module evaluates the components it names where it
+  // names them, but only those the application renders: a component has no
+  // side effects of its own as a re-export target. Within a run of local
+  // stylesheets, the bundle holds the rules of a file also reached by @import
+  // once, at its last position, as esbuild inlines @import (see
+  // bundleStylesheets).
+  const order=[],ordered=new Set(),walked=new Set();
+  const idsOf=ir=>{
+    if(walked.has(ir))return [];walked.add(ir);
+    const ids=[];
+    for(const imp of ir.imports){
+      if(imp.typeOnly)continue;
+      if(imp.path.endsWith('.eln')){const child=sources.get(sourceKey(sourceImport(ir.filename,imp.path)));if(child)ids.push(...idsOf(child));continue;}
+      const target=planned.get(ir).get(imp.path);
+      if(target)ids.push(...planner.packageOrder(target,file=>{const child=sources.get(sourceKey(file));return child&&rendered.has(child)?idsOf(child):[];}));
+    }
+    return ids;
+  };
+  for(const ir of roots)for(const item of idsOf(ir)){
+    const key=item.url!==undefined?'url:'+item.url:'id:'+item.id;
+    if(!ordered.has(key)){ordered.add(key);order.push(item);}
+  }
+  const packaged=bundleGraphPackages(planner.packages(),{...packages,order,projectRoot:root,libraries});
+  // A stylesheet has no module: its id maps to null and its import is removed.
+  const packageFile=id=>packaged.entries.get(id);
+  const localFiles=new Map([...planner.files()].map(([file,code])=>[file,code
+    .replace(/import\s*"elnor-package:([a-f0-9]{16})";?\n?/g,(statement,id)=>packageFile(id)===null?'':statement)
+    .replace(/"elnor-package:([a-f0-9]{16})"/g,(_,id)=>JSON.stringify('../'+packageFile(id)))]));
+  const sharedModules=hotEntry?localFiles:undefined;
+  // Package files take part in the revision, so a component edit keeps their
+  // shared URLs, and with them one package instance, across hot replacements.
+  // Only modules do: a stylesheet is linked by the page and swapped on its
+  // own, and every other asset is named by its content in the modules that
+  // reach it, so a CSS edit keeps every shared module URL.
+  const revisionFiles=hotEntry?[...localFiles,...packaged.code].filter(([file])=>file.endsWith('.mjs')):[];
+  const moduleRevision=revisionFiles.length?moduleGraphRevision(
+    revisionFiles.map(([file,code])=>[file,createHash('sha256').update(code).digest('hex')])):undefined;
+  // A module's component markers hold no state: its functions are proven without them.
+  const markers=planner.markers(),withoutMarkers=(file,code)=>{const block=markers.get(file),at=block?code.indexOf(block):-1;return at<0?code:code.slice(0,at)+code.slice(at+block.length);};
+  const renderModuleProofs=moduleRevision&&sharedModules.size?[...sharedModules].map(([file,code])=>({file,...proveRenderModule(withoutMarkers(file,code))})):undefined;
   const hotRoot=hotEntry? sources.get(hotEntry):undefined;
-  const derived=hotRoot&&moduleRevision?proveDerivedListReplacement(hotRoot,sources,planned.get(hotRoot),renderModuleProofs):undefined;
+  const derived=hotRoot&&moduleRevision?proveDerivedListReplacement(hotRoot,sources,planned.get(hotRoot),renderModuleProofs??[],inert):undefined;
   const experiment=derived?{contract:derived}
     // The hot experiment emits general code but uses the region analysis as
     // its proof of a static shape, so it runs even when regions do not emit.
-    :hotRoot?hotExperiment(hotRoot,regionBackend?regionPlans.get(hotEntry):analyzeRegion(hotRoot,{components:sources}),sources):undefined;
+    :hotRoot?hotExperiment(hotRoot,regionBackend?regionPlans.get(hotEntry):analyzeRegion(hotRoot,{components:sources,inert}),sources,inert):undefined;
   let regionUsed=false,durableUsed=false;
   for(const ir of records){
     const key=sourceKey(ir.filename),filename=outputs.get(key).file;
-    const moduleImports=planned?.get(ir)??planImports(ir);
-    for(const [specifier,target] of moduleImports){
+    const moduleImports=planned.get(ir);
+    for(const [specifier,planned] of moduleImports){
+      // URL imports load from their CDN as written; a remote stylesheet is
+      // linked by the page and leaves no JavaScript import.
+      if(isRemoteSpecifier(planned)){if(stylesheetExtension.test(new URL(planned).pathname))moduleImports.set(specifier,null);continue;}
+      if(planned.startsWith(packagePrefix)&&packageFile(planned.slice(packagePrefix.length))===null){moduleImports.set(specifier,null);continue;}
+      const target=planned.startsWith(packagePrefix)?'./'+packageFile(planned.slice(packagePrefix.length)):planned;
       moduleImports.set(specifier,moduleRevision?sharedModuleUrl(moduleRevision,target.slice(2)):moduleSpecifier(filename,target));
     }
     const componentImports=new Map(),detachedImports=new Set();
@@ -540,10 +793,12 @@ function prepareGraph(graph,{hotEntry,regionBackend=false}={}){
     const hot=Boolean(experiment&&(isEntry||hotChild));
     regionUsed ||= regionPlan.eligible&&!hot;
     durableUsed ||= ir.actionGroups.some(group=>group.policy==='durable');
-    files.set(filename,generate(ir,{moduleImports,componentImports,detachedImports,regionPlan,hot,hotChild,hotLists:isEntry?experiment?.hotLists:undefined,ownedRegionPlan:ownedPlans.get(key),regionRuntimeImport:moduleSpecifier(filename,'region-runtime.mjs'),runtimeImport:moduleSpecifier(filename,'runtime.mjs'),durableRuntimeImport:moduleSpecifier(filename,'durable-runtime.mjs')}));
+    files.set(filename,generate(ir,{moduleHost:modules,moduleImports,sideEffectFree:pure.get(ir),componentImports,detachedImports,regionPlan,hot,hotChild,hotLists:isEntry?experiment?.hotLists:undefined,ownedRegionPlan:ownedPlans.get(key),regionRuntimeImport:moduleSpecifier(filename,'region-runtime.mjs'),runtimeImport:moduleSpecifier(filename,'runtime.mjs'),durableRuntimeImport:moduleSpecifier(filename,'durable-runtime.mjs'),sourceName:root?file=>projectPath(file,root,{libraries}):undefined}));
   }
-  for(const [filename,code] of sharedModules??planner.files())files.set(filename,code);
+  for(const [filename,code] of localFiles)files.set(filename,code);
+  for(const [filename,code] of packaged.code)files.set(filename,code);
   files.set('runtime.mjs',fs.readFileSync(path.join(ROOT,'src/runtime.mjs'),'utf8'));
+  if(modules?.pageSources)files.set('page-navigation.mjs',fs.readFileSync(path.join(ROOT,'src/page-navigation.mjs'),'utf8'));
   // Durable groups have their own runtime, emitted only when a component uses one.
   if(durableUsed)files.set('durable-runtime.mjs',fs.readFileSync(path.join(ROOT,'src/durable-runtime.mjs'),'utf8'));
   let regionRuntime=null;
@@ -572,40 +827,42 @@ function prepareGraph(graph,{hotEntry,regionBackend=false}={}){
     files.set('region-runtime.mjs',specialized);regionRuntime={features,prunedHelpers,sha256:hash(specialized),baseSha256:hash(source)};
   }
   for(const component of components)if(component.alias)files.set(component.alias,`export {mount} from ${JSON.stringify('./'+component.file)};\n`);
-  return {files,components,regionRuntime,moduleRevision,renderModuleProofs,hotContract:experiment?.contract};
+  return {files,components,regionRuntime,moduleRevision,renderModuleProofs,hotContract:experiment?.contract,warnings:packaged.warnings,stylesheets:packaged.stylesheets};
 }
 function writeGraph(prepared,outputDir){
   for(const [filename,code] of prepared.files){
     const target=path.join(outputDir,filename);
     fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,code);
   }
-  return {files:[...prepared.files.keys()],components:prepared.components,...(prepared.regionRuntime?{regionRuntime:prepared.regionRuntime}:{}),...(prepared.hotContract?{hotContract:prepared.hotContract}:{}),...(prepared.moduleRevision?{moduleRevision:prepared.moduleRevision,renderModuleProofs:prepared.renderModuleProofs}:{})};
+  return {files:[...prepared.files.keys()],components:prepared.components,warnings:prepared.warnings??[],stylesheets:prepared.stylesheets,...(prepared.regionRuntime?{regionRuntime:prepared.regionRuntime}:{}),...(prepared.hotContract?{hotContract:prepared.hotContract}:{}),...(prepared.moduleRevision?{moduleRevision:prepared.moduleRevision,renderModuleProofs:prepared.renderModuleProofs}:{})};
 }
 // Emission is separate from type checking, like generate. Callers check the
 // graph first; all module planning finishes before any output file is written.
 export function emitGraph(graph,outputDir,options){return writeGraph(prepareGraph(graph,options),path.resolve(outputDir));}
 export function graphFor(entry){
-  const graph=new Map(),seen=new Set();
+  // One library cache for the walk (component-library.mjs).
+  const graph=new Map(),seen=new Set(),libraries=new Map();
   function visit(file){
     file=sourcePath(file);
     if(seen.has(sourceKey(file)))return;seen.add(sourceKey(file));
     if(!fs.existsSync(file))throw Error(`ELN-IMPORT: file does not exist ${file}`);
     const ir=parseSurface(fs.readFileSync(file,'utf8'),file);
     graph.set(file,ir);
-    for(const imp of ir.imports.filter(i=>i.path.endsWith('.eln'))){visit(sourceImport(file,imp.path));}
+    for(const {target} of surfaceFilesReachedBy(ir,{libraries}))visit(target);
   }
   visit(path.join(EXAMPLES,entry+'.eln'));
   return graph;
 }
 export function check(entry='UserEditor'){
-  const graph=graphFor(entry);
-  return {graph,diagnostics:typecheckGraph(graph,path.join(ROOT,'.elnor','check'))};
+  const graph=graphFor(entry);let components;
+  const diagnostics=typecheckGraph(graph,{onComponents:value=>{components=value;}});
+  return {graph:components?withComponentImports(graph,components):graph,diagnostics};
 }
 export function build(entry='UserEditor'){
   const {graph,diagnostics}=check(entry);
   if(diagnostics.length)throw Object.assign(new Error(diagnostics.map(d=>`${d.code} ${path.basename(d.file)}:${d.line}: ${d.message}`).join('\n')),{diagnostics});
-  const prepared=prepareGraph(graph);
   const entrySource=path.resolve(EXAMPLES,entry+'.eln');
+  const prepared=prepareGraph(graph,{entry:entrySource});
   const entryComponent=prepared.components.find(component=>sourceKey(component.source)===sourceKey(entrySource));
   if(!entryComponent)throw Error('ELN-PREVIEW-ENTRY: Entry source is not in the emission graph');
   fs.rmSync(DIST,{recursive:true,force:true});fs.mkdirSync(DIST,{recursive:true});

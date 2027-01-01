@@ -1,6 +1,8 @@
 # Ecosystem compatibility and proposed roadmap
 
-Snapshot: 2026-11-18. Current support is derived from parser, compiler, module
+Original snapshot 2026-11-18. Package and adapter evidence updated 2026-12-26.
+See the [roadmap](../ROADMAP.md) for the current phase order.
+Current support is derived from parser, compiler, module
 planner and the [implemented subset](../surface/MVP-SUBSET.md). Roadmap stages
 below are proposals with exit criteria, not implemented capabilities or dates.
 
@@ -17,7 +19,7 @@ acceptance remain open.
 | Plain CSS | External stylesheet works in the preview and Task desk | Component style contract, distribution and asset handling |
 | Tailwind | Compiled CSS can follow the existing stylesheet route; no Tailwind end-to-end test | Build/watch integration, source detection and utility-aware editor support; typed DOM class expressions are now experimental |
 | StyleX | No Elnor adapter | StyleX transform and CSS extraction, package resolution, class/style application and source maps |
-| Ordinary JS/TS logic | Typed relative local ESM imports work in the bounded graph | npm/package resolution, browser exports, assets and production bundling |
+| Ordinary JS/TS logic | Local ESM and [browser npm dependencies](../../examples/npm-packages/README.md) including CommonJS packages work in the project build | Local CommonJS source and arbitrary dynamic imports remain outside the graph |
 | DOM libraries | No general user ref/lifecycle integration contract | Mount/update/dispose boundary and exclusive DOM ownership |
 | React or Svelte components | No direct component interoperability | Explicit host adapter or separate island; runtime, event, styling and cleanup costs need measurement |
 | Web Components | No general custom-element integration | Custom tags, properties versus attributes, custom events and disposal tests |
@@ -202,7 +204,7 @@ validation; existing building blocks are not completion of the broader capabilit
 | CAP-07 | Server Components: absent | Define Elnor's server-executed component model, server/client composition, client entry boundaries, allowed imports, async data, serialization/transport, streaming and deployment constraints; coordinate CAP-05/09/10 | A representative page composes server data and interactive client UI; server-only dependencies/secrets stay out of client output; invalid crossings produce original-source diagnostics; developers can explain where code executes |
 | CAP-08 | Server Actions: absent; Surface `action async` currently runs as ordinary application code where mounted | Explicit remote invocation, argument/result schemas, authentication and per-operation authorization, request-origin/CSRF protection where applicable, error transport, pending/cancel semantics, duplicate submissions/retry and cache invalidation; coordinate CAP-03/09/10 | A typed form mutation reaches an authorized server handler; malformed/unauthorized calls fail safely; lost replies and retries have a defined outcome; pending/errors and post-mutation data updates require little repeated glue |
 | CAP-09 | Runtime schemas and validation: Task desk create/edit drafts use an inferred shared schema and associated field errors on native text inputs, textareas and selects. The persistent client and HTTP host reuse the same field definitions for wire values, and SQLite retains transactional rejection and replay. Isolated spikes also exercised Zod via prebundled ESM | Storage/SSR schema boundaries, schema versioning, a direct dependency integration path and validation feedback across larger forms; evaluate the API and delivery cost before choosing a general library | One schema supplies inferred types and consistent boundary validation; a form exposes actionable field errors; invalid remote/persisted data has a recovery path; no requirement to schema every internal variable |
-| CAP-10 | Bundler independence and adapters: own CLI emits local ESM; no validated Vite adapter or general npm bundling | Stable compiler integration boundary, module resolution, source maps, assets/CSS, server/client outputs and development hooks; narrow Vite spike first if selected | A clean project checks/builds/previews through an adapter with accurate diagnostics; an additional host demonstrates that application source need not depend on one bundler; document adapter-specific limits |
+| CAP-10 | The [project build](PROJECT-BUILD.md) bundles browser packages and assets. The experimental [Vite adapter](../../examples/vite-host/README.md) uses that build for one Surface entry. | Stable compiler integration boundary, source maps, multiple entries, server/client outputs and stateful replacement | Compare generated files across CLI and Vite, check diagnostics and recovery in development, and document host limits. The browser matrix covers this for the field guide example. |
 
 Server Components and Server Actions are separate capabilities. A server
 component executes component logic on the server; a server action exposes a

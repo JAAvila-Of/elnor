@@ -20,7 +20,7 @@ function fixture(t, declarations, expression, params = 'seed: number', ui) {
   const service = createSurfaceLanguageService({root});
   t.after(() => service.dispose()); service.open(file,source);
   return {root,file,source,ir,service,
-    cli:typecheckGraph(new Map([[file,ir]]),path.join(root,'check')),
+    cli:typecheckGraph(new Map([[file,ir]])),
     editor:service.diagnostics(file)};
 }
 

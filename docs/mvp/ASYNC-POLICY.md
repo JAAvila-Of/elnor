@@ -360,9 +360,10 @@ row are not covered.
 
 The build emits no source maps yet (CAP-10 in the
 [application roadmap](ECOSYSTEM-ROADMAP.md)), so debugging happens in the
-generated JavaScript. In a component with a group, each action body is a
-generator, and every action keeps its name in stack traces, including the
-`at async` frame of awaited work that failed. Stepping over a managed `await`
+generated JavaScript. Managed action bodies are generators. In the CLI output,
+Node 24 and Bun 1.4.5 show the action and helper names while the generator
+is running. For an awaited rejection, Node shows the action name in the
+`at async` frame and Bun shows the driver name `run`. Stepping over a managed `await`
 stops at the next statement of the action, as with a native `await`.
 The generated code differs from the source in three ways. A managed `await`
 appears as `yield`, and state and helper references go through the

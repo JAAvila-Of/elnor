@@ -5,8 +5,14 @@ import path from 'node:path';
 import os from 'node:os';
 import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
 import {createProjectDev} from '../src/project-dev.mjs';
+import {hotReloadNotice,hotReloadReason} from '../src/hot-contract.mjs';
 import {buildSurfaceProject} from '../src/project-build.mjs';
+import {packageProject,kitProject} from './package-fixtures.mjs';
+import {elnorVersion} from '../src/elnor-version.mjs';
+import {pathToFileURL} from 'node:url';
+import {setupDOM,FakeNode} from './fake-dom.mjs';
 
 function fixture(t){
   const root=fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()),'elnor-project-dev-')),project=path.join(root,'source & spaces');fs.mkdirSync(project);
@@ -28,7 +34,18 @@ function session(t,f,options={}){
 }
 const manifest=f=>fs.readFileSync(path.join(f.outputDir,'manifest.json'),'utf8');
 const settle=dev=>{dev.poll();return dev.poll();};
-async function listen(dev){await new Promise(resolve=>dev.server.listen(0,'127.0.0.1',resolve));return 'http://127.0.0.1:'+dev.server.address().port;}
+// The server and the test's fetch share one event loop, and a build
+// (dev.poll) blocks it. Where one takes longer than Node's five seconds
+// of keep-alive (a loaded machine), the server's timer closes the idle
+// connection just as fetch reuses it, and the request fails with
+// ECONNRESET. The test's server keeps its connections for the whole test;
+// session() closes them all at its end. The product's server is not
+// changed: a browser is another process, and asks again.
+async function listen(dev){
+  dev.server.keepAliveTimeout=10*60_000;
+  await new Promise(resolve=>dev.server.listen(0,'127.0.0.1',resolve));
+  return 'http://127.0.0.1:'+dev.server.address().port;
+}
 
 test('dev builds once, detects saved content after settling and ignores generated output',t=>{
   const f=fixture(t),dev=session(t,f);assert.equal(dev.status().state,'ready');const first=manifest(f);
@@ -490,4 +507,630 @@ test('dev CLI builds and serves, then rebuilds on save without another command',
   const first=manifest(f);assert.equal((await fetch(url)).status,200);f.write('App.eln','component App() { ui { h1 "CLI changed" } }');
   const deadline=Date.now()+15000;while(manifest(f)===first&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,100));
   assert.notEqual(manifest(f),first);assert.equal((await fetch(url)).status,200);
+});
+
+test('dev rebuilds when elnor.json is created, changed or removed and the page carries the new policy',async t=>{
+  const f=fixture(t);f.write('package.json','{"private":true}');
+  const dev=session(t,f),url=await listen(dev),policy=async()=>(await fetch(url)).headers.get('content-security-policy');
+  const builds=[dev.status().lastBuild.buildId];
+  assert.match(await policy(),/img-src 'self';/);
+  f.write('elnor.json',JSON.stringify({version:1,origins:{image:['https://a.example.com']}}));settle(dev);
+  builds.push(dev.status().lastBuild.buildId);
+  assert.match(await policy(),/img-src 'self' https:\/\/a\.example\.com;/);
+  f.write('elnor.json',JSON.stringify({version:1,origins:{image:['https://b.example.com']}}));settle(dev);
+  builds.push(dev.status().lastBuild.buildId);
+  assert.match(await policy(),/img-src 'self' https:\/\/b\.example\.com;/);
+  fs.rmSync(path.join(f.project,'elnor.json'));settle(dev);
+  builds.push(dev.status().lastBuild.buildId);
+  assert.match(await policy(),/img-src 'self';/);
+  assert.equal(new Set(builds).size,4,'Each change publishes a new build');
+});
+
+test('dev keeps the last good build when elnor.json becomes invalid and reports ELN-PROJECT-CONFIG',t=>{
+  const f=fixture(t);f.write('package.json','{"private":true}');
+  f.write('elnor.json',JSON.stringify({version:1,origins:{font:['https://fonts.gstatic.com']}}));
+  const dev=session(t,f),before=dev.status().lastBuild.buildId,published=manifest(f);
+  f.write('elnor.json',JSON.stringify({version:1,origins:{font:['*']}}));settle(dev);
+  assert.equal(dev.status().error.diagnostics[0].code,'ELN-PROJECT-CONFIG');
+  assert.equal(dev.status().lastBuild.buildId,before);assert.equal(manifest(f),published);
+  f.write('elnor.json',JSON.stringify({version:1}));settle(dev);
+  assert.equal(dev.status().error,undefined);assert.notEqual(dev.status().lastBuild.buildId,before);
+});
+
+test('experimental preview reloads instead of replacing in place when elnor.json changes the policy',async t=>{
+  const f=fixture(t);f.write('package.json','{"private":true}');
+  fs.writeFileSync(f.entry,'component Counter() {\n state count = 0;\n ui {\n section {\n h1 "Counter"\n p count\n }\n }\n}');
+  const dev=session(t,f,{hot:true}),url=await listen(dev);
+  const html=await (await fetch(url)).text(),hot=html.match(/data-hot-revision="([a-f0-9]{64})"/)[1];
+  const first=dev.status().lastBuild.buildId;
+  f.write('elnor.json',JSON.stringify({version:1,origins:{image:['https://img.example.com']}}));settle(dev);
+  assert.notEqual(dev.status().lastBuild.buildId,first);
+  const result=await (await fetch(url+'/.elnor/dev/status?'+new URLSearchParams({build:first,hot}))).json();
+  assert.equal(result.reload,true);assert.equal(result.replacement,undefined);
+  assert.equal(result.reloadNotice.reason,'policy');
+  assert.match(result.reloadNotice.message,/elnor\.json/);
+});
+
+test('editing an index rebuilds and reloads',async t=>{
+  const f=fixture(t);f.write('package.json','{"private":true,"type":"module"}');fs.mkdirSync(path.join(f.project,'ui'));
+  f.write('ui/index.ts','export {default as Row} from "./Row.eln";\n');
+  f.write('ui/Row.eln','component Row(label: string) {\n ui {\n li {\n span label\n }\n }\n}');
+  f.write('ui/Other.eln','component Other(label: string) {\n ui {\n li {\n strong "other"\n }\n }\n}');
+  fs.writeFileSync(f.entry,'import {Row} from "./ui/index.ts";\n\ncomponent App() {\n state items = [{id: "a"}, {id: "b"}];\n ui {\n ul {\n each item in items by item.id {\n Row label=item.id\n }\n }\n }\n}');
+  const dev=session(t,f,{hot:true}),url=await listen(dev);
+  assert.equal(dev.status().state,'ready');
+  assert.ok(dev.status().lastBuild.hotContract,'a list of rows imported by name is in the replacement subset');
+  assert.ok(dev.status().dependencies.some(input=>input.file===path.join(f.project,'ui','index.ts')));
+  const html=await (await fetch(url)).text(),hot=html.match(/data-hot-revision="([a-f0-9]{64})"/)[1];
+  const first=dev.status().lastBuild.buildId,sources=()=>JSON.parse(manifest(f)).components.map(component=>component.source).sort();
+  assert.deepEqual(sources(),['App.eln','ui/Row.eln']);
+  // Renders the entry of the published build into a fake document.
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'document');
+  t.after(()=>previous?Object.defineProperty(globalThis,'document',previous):delete globalThis.document);
+  const rendered=async()=>{
+    const entry=JSON.parse(manifest(f)).entryOutput,{mount}=await import(pathToFileURL(path.join(f.outputDir,...entry.split('/'))).href);
+    setupDOM();const root=new FakeNode('root');mount(root,{});return root.textContent;
+  };
+  assert.equal(await rendered(),'ab');
+  // The name now refers to another file: a change of the component graph.
+  f.write('ui/index.ts','export {default as Row} from "./Other.eln";\n');assert.equal(settle(dev),true);
+  assert.equal(dev.status().state,'ready');assert.notEqual(dev.status().lastBuild.buildId,first);
+  assert.deepEqual(sources(),['App.eln','ui/Other.eln']);
+  assert.equal(await rendered(),'otherother');
+  const result=await (await fetch(url+'/.elnor/dev/status?'+new URLSearchParams({build:first,hot}))).json();
+  assert.equal(result.reload,true);assert.equal(result.replacement,undefined);
+  assert.equal(result.reloadNotice.reason,'components');
+  // The change was a re-export, so the notice names re-exports.
+  assert.equal(result.reloadNotice.message,'Page reloaded. A component entry, import, re-export or prop declaration changed. Component state restarted.');
+});
+
+function packageSession(t,{workspace=false}={}){
+  const p=packageProject(t,'elnor-dev-packages-'),packageCache={runs:0};
+  if(workspace){
+    p.write('packages/ws-pkg/package.json',JSON.stringify({name:'ws-pkg',version:'1.0.0',type:'module',exports:{'.':{types:'./index.d.ts',default:'./index.js'}}}));
+    p.write('packages/ws-pkg/index.js','export const label="first";');
+    p.write('packages/ws-pkg/index.d.ts','export declare const label: string;');
+    fs.symlinkSync(path.join(p.root,'packages/ws-pkg'),path.join(p.app,'node_modules/ws-pkg'),'junction');
+    p.write('app/App.eln',fs.readFileSync(p.entry,'utf8').replace('import {greet} from "fake-esm";','import {greet} from "fake-esm";\nimport {label} from "ws-pkg";').replace('greet("Ada")','greet(label)'));
+  }
+  const dev=createProjectDev({entry:p.entry,outputDir:p.outputDir,checkOutputDir:p.checkOutputDir,packageCache});
+  t.after(()=>new Promise(resolve=>{dev.stop();dev.server.close(resolve);dev.server.closeAllConnections();}));
+  assert.equal(dev.status().error,undefined,JSON.stringify(dev.status().error));
+  return {...p,dev,packageCache};
+}
+
+test('a source save without new package imports reuses the package bundle',t=>{
+  const s=packageSession(t);assert.equal(s.packageCache.runs,1);
+  const first=s.dev.status().lastBuild.buildId;
+  fs.writeFileSync(s.entry,fs.readFileSync(s.entry,'utf8').replace('p sum','h2 sum'));settle(s.dev);
+  assert.notEqual(s.dev.status().lastBuild.buildId,first);assert.equal(s.packageCache.runs,1);
+});
+
+test('adding a package import rebuilds the bundle',t=>{
+  const s=packageSession(t);
+  s.pkg('fake-extra',{type:'module',exports:{'.':{types:'./index.d.ts',default:'./index.js'}}},{'index.js':'export const extra=1;','index.d.ts':'export declare const extra: number;'});
+  fs.writeFileSync(s.entry,'import {extra} from "fake-extra";\n'+fs.readFileSync(s.entry,'utf8').replace('state sum: number = total();','state sum: number = total() + extra;'));settle(s.dev);
+  assert.equal(s.dev.status().error,undefined);assert.equal(s.packageCache.runs,2);
+});
+
+test('each lockfile change rebuilds the package bundle',t=>{
+  const s=packageSession(t);let runs=s.packageCache.runs;
+  for(const name of ['package-lock.json','npm-shrinkwrap.json','yarn.lock','pnpm-lock.yaml','bun.lock','bun.lockb']){
+    const file=path.join(s.app,name);
+    fs.writeFileSync(file,name==='bun.lockb'?Buffer.from([0,1,2,runs]):'lock '+name);settle(s.dev);
+    assert.equal(s.packageCache.runs,++runs,name+' created');
+    fs.rmSync(file);settle(s.dev);runs=s.packageCache.runs;
+  }
+});
+
+test('editing a workspace package source outside node_modules rebuilds',t=>{
+  const s=packageSession(t,{workspace:true});const runs=s.packageCache.runs;
+  fs.writeFileSync(path.join(s.root,'packages/ws-pkg/index.js'),'export const label="second";');settle(s.dev);
+  assert.equal(s.packageCache.runs,runs+1);
+  const manifest=JSON.parse(fs.readFileSync(path.join(s.outputDir,'manifest.json'),'utf8'));
+  const code=manifest.files.filter(record=>record.file.includes('/.elnor-packages/')).map(record=>fs.readFileSync(path.join(s.outputDir,record.file),'utf8')).join('\n');
+  assert.match(code,/second/);
+});
+
+test('a failing workspace package is observed, so fixing it recovers',t=>{
+  const p=packageProject(t,'elnor-dev-recover-'),packageCache={runs:0};
+  p.write('packages/ws-bad/package.json',JSON.stringify({name:'ws-bad',version:'1.0.0',type:'module',exports:{'.':{types:'./index.d.ts',default:'./index.js'}}}));
+  p.write('packages/ws-bad/index.js','import fs from "fs";export const label=String(fs);');
+  p.write('packages/ws-bad/index.d.ts','export declare const label: string;');
+  fs.symlinkSync(path.join(p.root,'packages/ws-bad'),path.join(p.app,'node_modules/ws-bad'),'junction');
+  fs.writeFileSync(p.entry,'import {label} from "ws-bad";\n'+fs.readFileSync(p.entry,'utf8').replace('greet("Ada")','greet(label)'));
+  const dev=createProjectDev({entry:p.entry,outputDir:p.outputDir,checkOutputDir:p.checkOutputDir,packageCache});
+  t.after(()=>new Promise(resolve=>{dev.stop();dev.server.close(resolve);dev.server.closeAllConnections();}));
+  assert.equal(dev.status().error.diagnostics[0].code,'ELN-PACKAGE-NODE');
+  fs.writeFileSync(path.join(p.root,'packages/ws-bad/index.js'),'export const label="fixed";');settle(dev);
+  assert.equal(dev.status().error,undefined);
+});
+
+test('changing a workspace package.json rebundles',t=>{
+  const s=packageSession(t,{workspace:true});const runs=s.packageCache.runs;
+  s.write('packages/ws-pkg/two.js','export const label="two";');
+  s.write('packages/ws-pkg/package.json',JSON.stringify({name:'ws-pkg',version:'1.0.0',type:'module',exports:{'.':{types:'./index.d.ts',default:'./two.js'}}}));
+  settle(s.dev);assert.equal(s.packageCache.runs,runs+1);
+});
+
+// Stylesheets, assets and the CDN lock (piece 2b).
+const status=(url,build,query={})=>fetch(url+'/.elnor/dev/status?'+new URLSearchParams({build,...query})).then(response=>response.json());
+test('editing an imported stylesheet rebuilds and swaps it without reloading',async t=>{
+  const f=fixture(t);f.write('app.css','h1 { --marker: first; }');
+  f.write('App.eln','import "./app.css";\ncomponent App() { ui { h1 "first" } }');
+  const dev=session(t,f),url=await listen(dev),before=dev.status().lastBuild.buildId;
+  assert.match(await (await fetch(url)).text(),/<link rel="stylesheet" id="project-build-style-0" href="\/builds\/[^"]+\.css" integrity="sha384-[A-Za-z0-9+/]{64}">/);
+  f.write('app.css','h1 { --marker: second; }');assert.equal(settle(dev),true);
+  const after=dev.status().lastBuild.buildId;assert.notEqual(after,before);
+  const update=await status(url,before);
+  assert.equal(update.reload,false);assert.equal(update.stylesheets.build,after);
+  const [segment]=update.stylesheets.segments;
+  assert.equal(segment.index,0);
+  assert.match(segment.href,new RegExp('^/builds/'+after+'/\.elnor-assets/app-[A-Za-z0-9]+\.css$'));
+  assert.match(await (await fetch(url+segment.href)).text(),/marker: second/);
+  assert.equal((await status(url,after)).stylesheets,undefined);
+});
+
+// Two stylesheets of the build's own around a pinned CDN one. The status
+// answer names the swap as stylesheets: {build, segments: [{index, href,
+// integrity}]}, where index is the segment's place among the build's own
+// stylesheets. A swap moves every one of them to the current build, so the
+// page never links a stylesheet of a build the preview may forget.
+// The integrity the browser checks, computed here rather than with the
+// preview's own helper, so a wrong helper cannot agree with itself.
+const sri384=bytes=>'sha384-'+createHash('sha384').update(bytes).digest('base64');
+function segmentedFixture(t){
+  const f=fixture(t),theme='https://cdn.example.com/theme.css';
+  f.write('package.json','{"private":true,"type":"module"}');
+  f.write('elnor.json',JSON.stringify({version:1,origins:{style:['https://cdn.example.com']}}));
+  f.write('elnor.lock.json',JSON.stringify({version:1,modules:{[theme]:{type:'style',integrity:'sha384-'+'A'.repeat(64),imports:[]}}}));
+  f.write('a.css','h1 { --a: first; }');f.write('b.css','h1 { --b: first; }');
+  f.write('App.eln',`import "./a.css";\nimport "${theme}";\nimport "./b.css";\ncomponent App() { ui { h1 "first" } }`);
+  return {...f,theme};
+}
+// Expects a swap from the open build to the published one that moves every
+// own segment, in order, each with the integrity of its bytes, and returns
+// those bytes by segment.
+async function expectSegments(url,open,published,markers){
+  const update=await status(url,open);
+  assert.equal(update.reload,false,JSON.stringify(update.reloadNotice));assert.equal(update.replacement,undefined);
+  assert.equal(update.stylesheets.build,published);
+  assert.deepEqual(update.stylesheets.segments.map(segment=>segment.index),markers.map((_,index)=>index));
+  const sheets=[];
+  for(const [index,segment] of update.stylesheets.segments.entries()){
+    assert.match(segment.href,new RegExp('^/builds/'+published+'/\.elnor-assets/app-[A-Za-z0-9]+\.css$'));
+    const bytes=Buffer.from(await (await fetch(url+segment.href)).arrayBuffer());
+    assert.match(bytes.toString('utf8'),markers[index]);
+    // The swapped link carries the integrity of the bytes it loads.
+    assert.equal(segment.integrity,sri384(bytes));
+    sheets.push(bytes);
+  }
+  return sheets;
+}
+const ownSheets=async url=>{
+  const html=await (await fetch(url)).text();
+  return Promise.all([...html.matchAll(/id="project-build-style-\d+" href="([^"]+)"/g)].map(async ([,href])=>Buffer.from(await (await fetch(url+href)).arrayBuffer())));
+};
+test('editing one segment moves every segment to the current build',async t=>{
+  const f=segmentedFixture(t),dev=session(t,f),url=await listen(dev),first=dev.status().lastBuild.buildId;
+  const links=[...(await (await fetch(url)).text()).matchAll(/<link [^>]*>/g)].map(match=>match[0]);
+  assert.equal(links.length,3);
+  assert.match(links[0],/^<link rel="stylesheet" id="project-build-style-0" href="\/builds\/[^"]+\.css" integrity="sha384-/);
+  assert.match(links[1],/href="https:\/\/cdn\.example\.com\/theme\.css"/);
+  assert.match(links[2],/^<link rel="stylesheet" id="project-build-style-1" href="\/builds\/[^"]+\.css" integrity="sha384-/);
+  const [a]=await ownSheets(url);
+  f.write('b.css','h1 { --b: second; }');assert.equal(settle(dev),true);
+  const second=dev.status().lastBuild.buildId;assert.notEqual(second,first);
+  const moved=await expectSegments(url,first,second,[/--a: first/,/--b: second/]);
+  // The unchanged segment keeps its bytes under the new build's URL.
+  assert.ok(moved[0].equals(a));
+  f.write('a.css','h1 { --a: second; }');assert.equal(settle(dev),true);
+  const third=dev.status().lastBuild.buildId;
+  const again=await expectSegments(url,second,third,[/--a: second/,/--b: second/]);
+  assert.ok(again[1].equals(moved[1]));
+  // A page still on the first build moves the same way.
+  await expectSegments(url,first,third,[/--a: second/,/--b: second/]);
+  assert.equal((await status(url,third)).stylesheets,undefined);
+});
+
+test('adding a CDN stylesheet reloads the page because of its policy',async t=>{
+  const f=segmentedFixture(t),dev=session(t,f,{hot:true}),url=await listen(dev),first=dev.status().lastBuild.buildId;
+  await fetch(url);
+  const extra='https://cdn.example.com/extra.css';
+  f.write('elnor.lock.json',JSON.stringify({version:1,modules:{[f.theme]:{type:'style',integrity:'sha384-'+'A'.repeat(64),imports:[]},[extra]:{type:'style',integrity:'sha384-'+'B'.repeat(64),imports:[]}}}));
+  f.write('App.eln',`import "./a.css";\nimport "${f.theme}";\nimport "${extra}";\nimport "./b.css";\ncomponent App() { ui { h1 "first" } }`);
+  assert.equal(settle(dev),true);assert.notEqual(dev.status().lastBuild.buildId,first);
+  const update=await status(url,first);
+  assert.equal(update.reload,true);assert.equal(update.stylesheets,undefined);
+  assert.equal(update.reloadNotice.reason,'policy');
+});
+
+// Hot sessions: CSS is linked, not imported, so it takes no part in the
+// module revision, and a CSS edit leaves every shared module URL as it was.
+// A page whose component imports a stylesheet is outside the replacement
+// subset, so a status answer with neither reload nor replacement keeps the
+// mounted view and its state.
+const counter=imports=>imports+'component Counter() {\n state count = 0;\n ui {\n section {\n h1 title\n p count\n }\n }\n}';
+const revisionOf=outputDir=>JSON.parse(fs.readFileSync(path.join(outputDir,'manifest.json'),'utf8')).moduleRevision;
+test('a CSS-only edit with a local module and a package swaps the stylesheet without reloading',async t=>{
+  const p=packageProject(t,'elnor-dev-hot-css-');
+  p.write('app/app.css','p { --marker: first; }');
+  fs.writeFileSync(p.entry,'import "./app.css";\n'+fs.readFileSync(p.entry,'utf8'));
+  const dev=createProjectDev({entry:p.entry,outputDir:p.outputDir,checkOutputDir:p.checkOutputDir,hot:true});
+  t.after(()=>new Promise(resolve=>{dev.stop();dev.server.close(resolve);dev.server.closeAllConnections();}));
+  assert.equal(dev.status().error,undefined,JSON.stringify(dev.status().error));
+  const url=await listen(dev),first=dev.status().lastBuild.buildId,revision=revisionOf(p.outputDir);
+  const manifest=JSON.parse(fs.readFileSync(path.join(p.outputDir,'manifest.json'),'utf8'));
+  assert.ok(revision);
+  assert.ok(manifest.files.some(record=>record.file.includes('/.elnor-modules/'))&&manifest.files.some(record=>record.file.includes('/.elnor-packages/')),'a local module and a package');
+  await fetch(url);
+  p.write('app/app.css','p { --marker: second; }');assert.equal(settle(dev),true);
+  const second=dev.status().lastBuild.buildId;assert.notEqual(second,first);
+  const update=await status(url,first);
+  assert.equal(update.reload,false,JSON.stringify(update.reloadNotice));
+  assert.equal(update.replacement,undefined);
+  assert.equal(update.stylesheets.build,second);
+  assert.deepEqual(update.stylesheets.segments.map(segment=>segment.index),[0]);
+  assert.match(await (await fetch(url+update.stylesheets.segments[0].href)).text(),/marker: second/);
+  assert.equal(revisionOf(p.outputDir),revision);
+});
+
+const hotSegmentedFixture=t=>{
+  const f=segmentedFixture(t);
+  f.write('title.ts','export const title: string = "Counter";\n');
+  f.write('App.eln',counter(`import "./a.css";\nimport "${f.theme}";\nimport "./b.css";\nimport {title} from "./title.ts";\n`));
+  return f;
+};
+test('a CSS-only edit to either segment of a hot page moves every segment and keeps state',async t=>{
+  const f=hotSegmentedFixture(t);
+  const dev=session(t,f,{hot:true}),url=await listen(dev),first=dev.status().lastBuild.buildId,revision=revisionOf(f.outputDir);
+  assert.equal(dev.status().state,'ready');assert.ok(revision);
+  const [a,b]=await ownSheets(url);
+  // No reload and no replacement: the mounted view, and its state, stay.
+  f.write('b.css','h1 { --b: second; }');assert.equal(settle(dev),true);
+  const second=dev.status().lastBuild.buildId;
+  const later=await expectSegments(url,first,second,[/--a: first/,/--b: second/]);
+  assert.ok(later[0].equals(a));assert.ok(!later[1].equals(b));
+  f.write('a.css','h1 { --a: second; }');assert.equal(settle(dev),true);
+  const third=dev.status().lastBuild.buildId;
+  const earlier=await expectSegments(url,second,third,[/--a: second/,/--b: second/]);
+  assert.ok(earlier[1].equals(later[1]));
+  assert.equal(revisionOf(f.outputDir),revision);
+});
+
+test('a page whose build left the preview history reloads',async t=>{
+  const f=hotSegmentedFixture(t);
+  // A shorter history: the current build and the previous two.
+  const dev=session(t,f,{hot:true,previousBuilds:2}),url=await listen(dev),first=dev.status().lastBuild.buildId;
+  await fetch(url);
+  // Three CSS-only builds, each served as an open page would see it.
+  const builds=[first];
+  for(let index=0;index<3;index++){
+    f.write('b.css','h1 { --b: build-'+index+'; }');assert.equal(settle(dev),true);
+    builds.push(dev.status().lastBuild.buildId);await fetch(url);
+  }
+  const [,second]=builds,previous=builds.at(-2),current=builds.at(-1);
+  // A page still on the first build, which the preview forgot.
+  const stale=await status(url,first);
+  assert.equal(stale.reload,true);assert.equal(stale.stylesheets,undefined);
+  assert.equal(stale.reloadNotice.reason,'unknown-build');
+  // A page that opened with the first build and followed every swap since
+  // still runs the first build's modules.
+  const followed=await status(url,previous,{opened:first});
+  assert.equal(followed.reload,true);assert.equal(followed.stylesheets,undefined);
+  assert.equal(followed.reloadNotice.reason,'unknown-build');
+  // Pages on retained builds still swap.
+  await expectSegments(url,second,current,[/--a: first/,/--b: build-2/]);
+  const kept=await status(url,previous,{opened:second});
+  assert.equal(kept.reload,false);assert.equal(kept.stylesheets.build,current);
+  assert.equal((await fetch(url+'/.elnor/dev/status?'+new URLSearchParams({build:current,opened:'invalid'}))).status,400);
+});
+
+test('a page that keeps polling keeps the build it opened with through many CSS-only saves',async t=>{
+  // A shorter history: the current build and the previous two.
+  const f=segmentedFixture(t),dev=session(t,f,{previousBuilds:2}),url=await listen(dev),opened=dev.status().lastBuild.buildId;
+  const entry=JSON.parse(manifest(f)).entryOutput;
+  await fetch(url);
+  // The page polls after each save and adopts the build its stylesheets
+  // moved to, while its modules stay those of the build it opened with,
+  // which falls out of the history after the third save.
+  let build=opened;
+  for(let index=0;index<5;index++){
+    f.write('b.css','h1 { --b: save-'+index+'; }');assert.equal(settle(dev),true);
+    const published=dev.status().lastBuild.buildId;
+    const update=await status(url,build,{opened});
+    assert.equal(update.reload,false,'save '+index+': '+JSON.stringify(update.reloadNotice));
+    assert.equal(update.replacement,undefined);
+    assert.equal(update.stylesheets.build,published);
+    build=published;
+  }
+  assert.equal((await fetch(url+'/'+entry)).status,200,'the modules of the opened build still serve');
+});
+
+test('hot replacement refuses a page that links stylesheets of its own',()=>{
+  // A replacement would leave those links on the previous build, so it
+  // reloads with its own reason instead.
+  const build={contract:{state:'s'},moduleRevision:'r',policy:'p',ownStylesheets:false};
+  assert.equal(hotReloadReason(build,{...build},'x','x',false),undefined);
+  assert.equal(hotReloadReason({...build,ownStylesheets:true},{...build,ownStylesheets:true},'x','x',false),'stylesheets');
+  assert.equal(hotReloadReason(build,{...build,ownStylesheets:true},'x','x',false),'stylesheets');
+  assert.equal(hotReloadReason({...build,ownStylesheets:true},build,'x','x',false),'stylesheets');
+  assert.equal(hotReloadNotice('b','stylesheets').reason,'stylesheets');
+  assert.match(hotReloadNotice('b','stylesheets').message,/^Page reloaded\. .*stylesheet/);
+});
+
+// A list derived through a read-only helper is in the replacement subset
+// even when the helper's module imports a stylesheet, so a real build links
+// stylesheets of its own and still has a replacement contract.
+test('a replaceable page that links a stylesheet its helper imports reloads on a view edit',async t=>{
+  const f=fixture(t);
+  const catalog=title=>`import {visible as shown} from "./model.ts";\nimport Rows from "./Rows.eln";\ncomponent App(initial: {id: string}[]) {\n state rows = [...initial];\n state count = 0;\n calc current = shown(rows);\n action choose(id: string) { count = count + 1; }\n ui {\n h1 "${title}"\n Rows rows=current {\n on choice(id) => choose(id)\n }\n }\n}`;
+  f.write('package.json','{"private":true,"type":"module"}');
+  f.write('model.css','h1 { color: red; }');
+  f.write('model.ts','import "./model.css";\nexport function visible(rows: {id: string}[]) { return rows; }\n');
+  f.write('Rows.eln','component Rows(rows: {id: string}[]) {\n event choice(id: string)\n ui {\n ul {\n each row in rows by row.id {\n li {\n button row.id => emit.choice(row.id)\n }\n }\n }\n }\n}');
+  f.write('App.eln',catalog('Catalog'));
+  const dev=session(t,f,{hot:true,props:{initial:[{id:'a'}]}}),url=await listen(dev);
+  assert.equal(dev.status().state,'ready',JSON.stringify(dev.status().error));
+  assert.ok(dev.status().lastBuild.hotContract,'the page is in the replacement subset');
+  assert.equal(JSON.parse(manifest(f)).stylesheets.filter(item=>item.file).length,1,'and links a stylesheet of its own');
+  const html=await (await fetch(url)).text(),first={build:dev.status().lastBuild.buildId,hot:html.match(/data-hot-revision="([a-f0-9]{64})"/)[1]};
+  f.write('App.eln',catalog('Shop'));assert.equal(settle(dev),true);
+  const update=await status(url,first.build,{hot:first.hot});
+  assert.equal(update.replacement,undefined);assert.equal(update.stylesheets,undefined);
+  assert.equal(update.reload,true);assert.equal(update.reloadNotice.reason,'stylesheets');
+});
+
+test('a component and stylesheet edit saved together reloads a page outside the replacement subset',async t=>{
+  const f=segmentedFixture(t);
+  f.write('title.ts','export const title: string = "Counter";\n');
+  const imports=`import "./a.css";\nimport "${f.theme}";\nimport "./b.css";\nimport {title} from "./title.ts";\n`;
+  f.write('App.eln',counter(imports));
+  const dev=session(t,f,{hot:true}),url=await listen(dev),first=dev.status().lastBuild.buildId,revision=revisionOf(f.outputDir);
+  assert.equal(dev.status().lastBuild.hotContract,undefined,'a stylesheet import takes the page out of the replacement subset');
+  await fetch(url);
+  f.write('App.eln',counter(imports).replace('p count','strong count'));f.write('b.css','h1 { --b: second; }');assert.equal(settle(dev),true);
+  // The module revision no longer changes with the CSS, so the reason is the
+  // missing replacement contract, and no replacement keeps the old rules.
+  assert.equal(revisionOf(f.outputDir),revision);
+  const update=await status(url,first);
+  assert.equal(update.reload,true);assert.equal(update.replacement,undefined);assert.equal(update.stylesheets,undefined);
+  assert.equal(update.reloadNotice.reason,'unsupported');
+});
+
+test('editing an imported asset rebuilds',async t=>{
+  const f=fixture(t);f.write('logo.svg','<svg xmlns="http://www.w3.org/2000/svg"/>');
+  f.write('App.eln','import logo from "./logo.svg";\ncomponent App() { ui { h1 logo } }');
+  const dev=session(t,f),before=dev.status().lastBuild.buildId;
+  f.write('logo.svg','<svg xmlns="http://www.w3.org/2000/svg" width="2"/>');assert.equal(settle(dev),true);
+  assert.notEqual(dev.status().lastBuild.buildId,before);
+});
+
+test('editing elnor.lock.json rebuilds and reloads',async t=>{
+  const f=fixture(t),sri=fill=>'sha384-'+fill.repeat(64);
+  f.write('package.json','{"private":true,"type":"module"}');
+  f.write('elnor.json',JSON.stringify({version:1,origins:{script:['https://cdn.example.com']}}));
+  f.write('elnor.lock.json',JSON.stringify({version:1,modules:{'https://cdn.example.com/x.js':{type:'script',integrity:sri('A')}}}));
+  f.write('App.eln','import "https://cdn.example.com/x.js";\ncomponent App() { ui { h1 "first" } }');
+  const dev=session(t,f),url=await listen(dev),before=dev.status().lastBuild.buildId;
+  f.write('elnor.lock.json',JSON.stringify({version:1,modules:{'https://cdn.example.com/x.js':{type:'script',integrity:sri('B')}}}));
+  assert.equal(settle(dev),true);
+  const update=await status(url,before);assert.equal(update.reload,true);assert.equal(update.stylesheets,undefined);
+});
+
+test('editing a component next to a stylesheet still reloads',async t=>{
+  const f=fixture(t);f.write('app.css','h1 { color: red; }');
+  f.write('App.eln','import "./app.css";\ncomponent App() { ui { h1 "first" } }');
+  const dev=session(t,f),url=await listen(dev),before=dev.status().lastBuild.buildId;
+  f.write('App.eln','import "./app.css";\ncomponent App() { ui { h1 "second" } }');assert.equal(settle(dev),true);
+  const update=await status(url,before);assert.equal(update.reload,true);assert.equal(update.stylesheets,undefined);
+});
+
+test('creating a missing imported stylesheet recovers the build',t=>{
+  const f=fixture(t);f.write('App.eln','import "./app.css";\ncomponent App() { ui { h1 "first" } }');
+  const dev=session(t,f);assert.equal(dev.status().state,'error');
+  f.write('app.css','h1 { color: red; }');assert.equal(settle(dev),true);assert.equal(dev.status().state,'ready');
+});
+
+// Component libraries in development (docs/mvp/COMPONENT-LIBRARIES-DESIGN.md,
+// "Development and links"): a library's files are source, installed or
+// linked, so the server observes them as the application's own and a copy
+// over them or an edit through a link rebuilds, with no lockfile change.
+// Every manifest the classification reads is observed too, so an edit to
+// one decides a library's refusal again.
+function kitSession(t,{linked=false,page=['import {Button} from "my-kit";',['Button label=("Go")']]}={}){
+  const f=kitProject(t);
+  let kitDir;
+  if(linked){
+    kitDir=f.kit({at:'kits/my-kit'});
+    fs.mkdirSync(path.join(f.app,'node_modules'),{recursive:true});
+    fs.symlinkSync(kitDir,path.join(f.app,'node_modules','my-kit'),process.platform==='win32'?'junction':'dir');
+  }else kitDir=f.kit();
+  f.page(...page);
+  const dev=createProjectDev({entry:f.entry,outputDir:f.outputDir,checkOutputDir:f.checkOutputDir});
+  t.after(()=>new Promise(resolve=>{dev.stop();dev.server.close(resolve);dev.server.closeAllConnections();}));
+  return {...f,dev,kitDir};
+}
+// The served code of a library component, by its published name.
+async function servedComponent(s,url,source='my-kit/src/Button.eln'){
+  const built=JSON.parse(fs.readFileSync(path.join(s.outputDir,'manifest.json'),'utf8'));
+  const record=built.components.find(item=>item.source===source);
+  assert.ok(record,JSON.stringify(built.components.map(item=>item.source)));
+  // The page publishes its build's files.
+  assert.equal((await fetch(url)).status,200);
+  const response=await fetch(url+'/'+record.file);assert.equal(response.status,200);
+  return response.text();
+}
+const kitButton=label=>`component Button(label: string) {\n  ui {\n    div {\n      p (label)\n      span "${label}"\n    }\n  }\n}\n`;
+const settleLibrary=s=>{s.dev.poll();return s.dev.poll();};
+
+test('replacing an installed library\'s files rebuilds without a lockfile change',async t=>{
+  const s=kitSession(t),url=await listen(s.dev);
+  assert.equal(s.dev.status().state,'ready',s.dev.status().error?.message);
+  const first=s.dev.status().lastBuild.buildId;
+  assert.match(await servedComponent(s,url),/my-kit 1\.0\.0/);
+  const button=path.join(s.kitDir,'src','Button.eln');
+  assert.ok(s.dev.status().dependencies.some(input=>input.file===fs.realpathSync.native(button)),JSON.stringify(s.dev.status().dependencies.map(input=>input.file)));
+  // A copy over the installed files, as a reinstall makes it.
+  fs.writeFileSync(button,kitButton('replaced label'));
+  assert.equal(settleLibrary(s),true);
+  assert.equal(s.dev.status().state,'ready',s.dev.status().error?.message);
+  assert.notEqual(s.dev.status().lastBuild.buildId,first);
+  assert.match(await servedComponent(s,url),/replaced label/);
+});
+
+test('an edit through a linked library rebuilds',async t=>{
+  const s=kitSession(t,{linked:true}),url=await listen(s.dev);
+  assert.equal(s.dev.status().state,'ready',s.dev.status().error?.message);
+  const first=s.dev.status().lastBuild.buildId;
+  fs.writeFileSync(path.join(s.kitDir,'src','Button.eln'),kitButton('linked edit'));
+  assert.equal(settleLibrary(s),true);
+  assert.equal(s.dev.status().state,'ready',s.dev.status().error?.message);
+  assert.notEqual(s.dev.status().lastBuild.buildId,first);
+  assert.match(await servedComponent(s,url),/linked edit/);
+  // And through the link's own path.
+  fs.writeFileSync(path.join(s.app,'node_modules','my-kit','src','Button.eln'),kitButton('through the link'));
+  assert.equal(settleLibrary(s),true);
+  assert.match(await servedComponent(s,url),/through the link/);
+});
+
+test('an installed library\'s module and stylesheet are observed, an unrelated package file is not',t=>{
+  const s=kitSession(t);
+  const index=path.join(s.kitDir,'src','index.ts');
+  fs.writeFileSync(index,'export {default as Button} from "./Button.eln";\nexport const unused: number = 1;\n');
+  assert.equal(settleLibrary(s),true);
+  fs.writeFileSync(index,'export {default as Button} from "./Button.eln";\nexport const unused: number = "a";\n');
+  assert.equal(settleLibrary(s),true);
+  assert.equal(s.dev.status().state,'error');
+  assert.match(JSON.stringify(s.dev.status().error.diagnostics.map(d=>d.file)),/my-kit/);
+  fs.writeFileSync(index,'export {default as Button} from "./Button.eln";\n');
+  assert.equal(settleLibrary(s),true);assert.equal(s.dev.status().state,'ready');
+  // A file no import reached: an ordinary package's, and one the library
+  // does not import.
+  fs.writeFileSync(path.join(s.app,'node_modules','fake-esm','index.js'),'export const greet=name=>"Changed "+name;');
+  fs.writeFileSync(path.join(s.kitDir,'src','Unused.eln'),'component Unused() {\n  ui {\n    p "x"\n  }\n}\n');
+  assert.equal(settleLibrary(s),false);
+  assert.ok(s.dev.status().dependencies.every(input=>!/fake-esm[\\/]index\.js$/.test(input.file)));
+});
+
+// The refusals a library's or a package's manifest decides: each appears
+// when the manifest is edited and goes when it is fixed, with no other edit.
+test('editing a library manifest decides its refusal again in development',t=>{
+  const s=kitSession(t),manifestFile=path.join(s.kitDir,'package.json'),good=fs.readFileSync(manifestFile,'utf8');
+  const kit=JSON.parse(good);
+  const broken={
+    'ELN-LIBRARY-VERSION':{...kit,peerDependencies:{elnor:'^99.0.0'}},
+    'ELN-LIBRARY-ENTRY':{...kit,exports:{'.':{elnor:'./src/missing.ts'},'./forms':{elnor:'./src/forms/index.ts'}}},
+  };
+  for(const [code,manifest] of Object.entries(broken)){
+    fs.writeFileSync(manifestFile,JSON.stringify(manifest));
+    assert.equal(settleLibrary(s),true,code);
+    assert.equal(s.dev.status().state,'error',code);
+    assert.deepEqual(s.dev.status().error.diagnostics.map(d=>d.code),[code]);
+    fs.writeFileSync(manifestFile,good);
+    assert.equal(settleLibrary(s),true,code);
+    assert.equal(s.dev.status().state,'ready',code+' fixed: '+s.dev.status().error?.message);
+  }
+});
+
+test('making an ordinary package with Surface files a library in its manifest builds in development',t=>{
+  const f=kitProject(t);
+  const plain={name:'plain-kit',version:'1.0.0',type:'module',exports:{'.':'./src/index.ts'}};
+  f.write('app/node_modules/plain-kit/package.json',JSON.stringify(plain));
+  f.write('app/node_modules/plain-kit/src/index.ts','export {default as Badge} from "./Badge.eln";\n');
+  f.write('app/node_modules/plain-kit/src/Badge.eln','component Badge(label: string) {\n  ui {\n    p ("badge " + label)\n  }\n}\n');
+  f.page('import {Badge} from "plain-kit";',['Badge label=("Go")']);
+  const dev=createProjectDev({entry:f.entry,outputDir:f.outputDir,checkOutputDir:f.checkOutputDir});
+  t.after(()=>new Promise(resolve=>{dev.stop();dev.server.close(resolve);dev.server.closeAllConnections();}));
+  assert.deepEqual(dev.status().error?.diagnostics?.map(d=>d.code),['ELN-PACKAGE-SURFACE']);
+  f.write('app/node_modules/plain-kit/package.json',JSON.stringify({...plain,exports:{'.':{elnor:'./src/index.ts'}},peerDependencies:{elnor:`^${elnorVersion()}`}}));
+  dev.poll();assert.equal(dev.poll(),true);
+  assert.equal(dev.status().state,'ready',dev.status().error?.message);
+  // And back: the Surface file is reached through the ordinary package again.
+  f.write('app/node_modules/plain-kit/package.json',JSON.stringify(plain));
+  dev.poll();assert.equal(dev.poll(),true);
+  assert.deepEqual(dev.status().error?.diagnostics?.map(d=>d.code),['ELN-PACKAGE-SURFACE']);
+});
+
+test('fixing the module of an ordinary package that leads to a Surface file builds in development',t=>{
+  const f=kitProject(t);
+  f.write('app/node_modules/plain-kit/package.json',JSON.stringify({name:'plain-kit',version:'1.0.0',type:'module',exports:{'.':{types:'./src/index.ts',default:'./src/index.js'}}}));
+  f.write('app/node_modules/plain-kit/src/index.ts','export * from "./util.ts";\n');
+  f.write('app/node_modules/plain-kit/src/util.ts','export {default as Badge} from "./Badge.eln";\nexport const size: number = 1;\n');
+  f.write('app/node_modules/plain-kit/src/index.js','export const size = 1;\n');
+  f.write('app/node_modules/plain-kit/src/Badge.eln','component Badge(label: string) {\n  ui {\n    p ("badge " + label)\n  }\n}\n');
+  f.page('import {size} from "plain-kit";',['p ("size " + String(size))']);
+  const dev=createProjectDev({entry:f.entry,outputDir:f.outputDir,checkOutputDir:f.checkOutputDir});
+  t.after(()=>new Promise(resolve=>{dev.stop();dev.server.close(resolve);dev.server.closeAllConnections();}));
+  assert.deepEqual(dev.status().error?.diagnostics?.map(d=>d.code),['ELN-PACKAGE-SURFACE']);
+  f.write('app/node_modules/plain-kit/src/util.ts','export const size: number = 1;\n');
+  dev.poll();assert.equal(dev.poll(),true);
+  assert.equal(dev.status().state,'ready',dev.status().error?.message);
+});
+
+// A runtime file an ordinary import runs at (Elnor's entry resolver,
+// package-entry.mjs) is what the classification read: deleting it refuses
+// the import at the next build, and restoring it builds, with no other edit.
+test('deleting and restoring the runtime file of an ordinary import rebuilds in development',t=>{
+  const f=kitProject(t);
+  f.write('app/node_modules/modal/package.json',JSON.stringify({name:'modal',version:'1.0.0',type:'module',main:'./index.js',types:'./index.d.ts'}));
+  f.write('app/node_modules/modal/index.d.ts','export declare const value: number;\n');
+  const runtime=f.write('app/node_modules/modal/index.js','export const value = 1;\n');
+  f.page('import {value} from "modal";',['p (String(value))']);
+  const dev=createProjectDev({entry:f.entry,outputDir:f.outputDir,checkOutputDir:f.checkOutputDir});
+  t.after(()=>new Promise(resolve=>{dev.stop();dev.server.close(resolve);dev.server.closeAllConnections();}));
+  assert.equal(dev.status().state,'ready',dev.status().error?.message);
+  fs.unlinkSync(runtime);
+  dev.poll();assert.equal(dev.poll(),true);
+  assert.deepEqual(dev.status().error?.diagnostics?.map(d=>d.code),['ELN-PACKAGE-RESOLVE']);
+  fs.writeFileSync(runtime,'export const value = 2;\n');
+  dev.poll();assert.equal(dev.poll(),true);
+  assert.equal(dev.status().state,'ready',dev.status().error?.message);
+});
+
+// What is a package's file is asked from the project, whose root is never
+// inside a package: an application kept under some node_modules path is
+// watched and rebuilt as the same application elsewhere. Its stylesheet,
+// its modules, a module of the package that holds it and its Surface files
+// are its own inputs, and each edit reaches the next build's output, while
+// the packages it installs stay unwatched.
+for(const place of ['plain/app','node_modules/host/app','node_modules/@scope/host/app'])test(`an application at ${place} rebuilds on an edit to its stylesheet, its modules and its Surface file`,t=>{
+  const root=fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()),'elnor-project-dev-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const app=path.join(root,...place.split('/')),write=(name,text)=>{const file=path.resolve(app,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,text);return file;};
+  write('package.json','{"private":true,"type":"module"}\n');
+  write('node_modules/dep/package.json','{"name":"dep","version":"1.0.0","type":"module","exports":{".":{"types":"./index.d.ts","default":"./index.js"}}}\n');
+  write('node_modules/dep/index.d.ts','export declare const size: number;\n');
+  write('node_modules/dep/index.js','export {size} from "./size.js";\n');
+  const installed=write('node_modules/dep/size.js','export const size = 1;\n');
+  write('app.css','h1 { --marker: first; }');
+  write('../package.json','{"name":"host","version":"1.0.0","type":"module"}\n');
+  write('../shared.ts','export const shared = "shared first";\n');
+  write('kit.ts','import {size} from "dep";\nexport const label = "kit first " + String(size);\n');
+  const entry=write('App.eln','import "./app.css";\nimport {label} from "./kit.ts";\nimport {shared} from "../shared.ts";\ncomponent App() {\n  ui {\n    h1 (label + shared + "view first")\n  }\n}\n');
+  const outputDir=path.join(root,'out'),dev=createProjectDev({entry,outputDir,checkOutputDir:path.join(root,'check'),watchDir:path.dirname(app)});
+  t.after(()=>new Promise(resolve=>{dev.stop();dev.server.close(resolve);dev.server.closeAllConnections();}));
+  assert.equal(dev.status().state,'ready',JSON.stringify(dev.status().error?.diagnostics??dev.status().error?.message));
+  const output=()=>{
+    const found=[];
+    const visit=directory=>{for(const item of fs.readdirSync(directory,{withFileTypes:true})){const file=path.join(directory,item.name);if(item.isDirectory())visit(file);else if(/\.(?:m?js|css)$/.test(item.name))found.push(fs.readFileSync(file,'utf8'));}};
+    visit(path.join(outputDir,'builds',dev.status().lastBuild.buildId));
+    return found.join('\n');
+  };
+  assert.match(output(),/marker: ?first/);
+  for(const [name,text,marker] of [['app.css','h1 { --marker: second; }',/marker: ?second/],
+    ['kit.ts','import {size} from "dep";\nexport const label = "kit second " + String(size);\n',/kit second/],
+    ['../shared.ts','export const shared = "shared second";\n',/shared second/],
+    ['App.eln','import "./app.css";\nimport {label} from "./kit.ts";\nimport {shared} from "../shared.ts";\ncomponent App() {\n  ui {\n    h1 (label + shared + "view second")\n  }\n}\n',/view second/]]){
+    write(name,text);
+    assert.equal(settle(dev),true,`an edit to ${name} rebuilds`);
+    assert.equal(dev.status().state,'ready',dev.status().error?.message);
+    assert.match(output(),marker,`the build after an edit to ${name} holds it`);
+  }
+  assert.doesNotMatch(output(),/marker: ?first|kit first|shared first|view first/);
+  // A module inside a package the application installs is no input of
+  // its own: the lockfile says when the packages change.
+  fs.writeFileSync(installed,'export const size = 2;\n');
+  assert.equal(settle(dev),false);
+  assert.ok(dev.status().dependencies.every(input=>!/dep[\\/]size\.js$/.test(input.file)));
 });

@@ -3,7 +3,7 @@ import {getTs} from './typescript.mjs';
 const ts=getTs(),parse=code=>{const sf=ts.createSourceFile('region.ts',`(${code});`,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);if(sf.parseDiagnostics.length||sf.statements.length!==1||!ts.isExpressionStatement(sf.statements[0]))return null;let n=sf.statements[0].expression;while(ts.isParenthesizedExpression(n))n=n.expression;return n;};
 const binary=new Map([[ts.SyntaxKind.PlusToken,'+'],[ts.SyntaxKind.MinusToken,'-'],[ts.SyntaxKind.AsteriskToken,'*'],[ts.SyntaxKind.SlashToken,'/'],[ts.SyntaxKind.PercentToken,'%'],[ts.SyntaxKind.EqualsEqualsEqualsToken,'==='],[ts.SyntaxKind.ExclamationEqualsEqualsToken,'!=='],[ts.SyntaxKind.LessThanToken,'<'],[ts.SyntaxKind.GreaterThanToken,'>'],[ts.SyntaxKind.AmpersandAmpersandToken,'&&'],[ts.SyntaxKind.BarBarToken,'||'],[ts.SyntaxKind.QuestionQuestionToken,'??']]);
 function primitive(n){return n&&(ts.isStringLiteral(n)||ts.isNumericLiteral(n)||ts.isNoSubstitutionTemplateLiteral(n)||[ts.SyntaxKind.TrueKeyword,ts.SyntaxKind.FalseKeyword,ts.SyntaxKind.NullKeyword].includes(n.kind));}
-function analyzeVariant(ir,{components=new Map(),sequential=false,allowClosedSequential=false,primitiveProps=false,ancestry=new Set(),sequentialCache=new Map()}={}){
+function analyzeVariant(ir,{components=new Map(),sequential=false,allowClosedSequential=false,primitiveProps=false,ancestry=new Set(),sequentialCache=new Map(),inert=()=>false}={}){
  const reject=reason=>{throw reason;},nodes=[],bindings=[],events=[],actions=[],disposals=[],actionParameters=[],actionContexts=[],actionDefaults=[],states=[],derived=[],branches=[],lists=[],composed=[],ops=[],groups=[{parent:null}],tasks=[],observed=[],instances=[],stack=new Set(ancestry);let group=0,opaqueCount=0,expressionCallsUsed=false,lateCode=false;
  function closedArray(n){
   if(!n||!ts.isArrayLiteralExpression(n))reject('collection-provenance-not-closed');let shape=null;
@@ -21,6 +21,8 @@ function analyzeVariant(ir,{components=new Map(),sequential=false,allowClosedSeq
   if(ir.params.length&&!sequential)reject('external-root-props');
   function component(own,parent,props=new Map(),parentInstance=null){
    if(own.actionGroups.length)reject('action-group-runtime');
+   const hasLinks=nodes=>nodes.some(n=>n.hrefExpr!==undefined||(n.children&&hasLinks(n.children)));
+   if(hasLinks(own.ui))reject('local-link-runtime');
    if(own.disposal&&!sequential)reject('component-disposal-not-proven');
    // Calcs, initializers and UI expressions may use actions as functions or
    // callbacks. They then call them through the instance handle, so every
@@ -31,7 +33,7 @@ function analyzeVariant(ir,{components=new Map(),sequential=false,allowClosedSeq
    const uiExpressions=nodes=>(nodes??[]).flatMap(n=>[...(n.kind!=='button'&&n.kind!=='on'&&typeof n.expr==='string'?[n.expr]:[]),...['label','classExpr','disabledExpr','ariaPressedExpr','ariaCurrentExpr','errorExpr','collection','key'].map(k=>n[k]).filter(v=>typeof v==='string'),...(n.props??[]).map(p=>p.expr),...uiExpressions(n.children)]);
    const expressionCalls=sequential&&ownActions.size>0&&[...own.states.map(x=>x.expr),...own.calcs.map(x=>x.expr),...uiExpressions(own.ui)].some(mentionsAction);
    const key=sourceKey(own.filename);if(stack.has(key))reject('recursive-component-graph');if(stack.size>=64||instances.length>=512)reject('composition-expansion-budget');stack.add(key);
-   if((!sequential&&own.events.length)||own.slots.length||(!sequential&&own.imports.some(i=>!i.typeOnly&&!i.path.endsWith('.eln'))))reject('component-boundary-not-proven');
+   if((!sequential&&own.events.length)||own.slots.length||(!sequential&&own.imports.some(i=>!i.typeOnly&&!i.path.endsWith('.eln')&&!inert(own,i.names??[],i.path))))reject('component-boundary-not-proven');
    if(own.params.some(p=>!props.has(p.name)))reject('unproven-child-prop');
    const header=ts.createSourceFile('header.ts',own.header,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);if(header.statements.some(n=>!ts.isImportDeclaration(n)&&!ts.isInterfaceDeclaration(n)&&!ts.isTypeAliasDeclaration(n)))reject('runtime-header-not-proven');
    const instance=instances.length,slots=new Map(),calcSlots=new Map(),stateSlots=[],arrayStates=new Map(),locals=new Map();let dynamic=false;

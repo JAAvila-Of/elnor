@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {summarizeSamples,measureDevelopment} from '../scripts/measure-development.mjs';
+import {removeLink} from './file-system-fixture.mjs';
 
 function temporary(t){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'elnor-measurement-test-'));
@@ -38,4 +39,20 @@ test('measurement smoke run verifies real outcomes, source restoration and compl
   }
   assert.equal(report.applicationsLaunched.length,0);assert.equal(report.pollIntervalMs,500);
   assert.equal(JSON.parse(fs.readFileSync(path.join(directory,'result.json'),'utf8')).passed,true);
+});
+// A link above the measurement directory is where the user keeps it, as
+// macOS's temporary directory sits below /var; the directory itself as a
+// link would lead the fixtures somewhere else, and is refused.
+test('measurement runs below a linked directory and refuses a linked measurement directory',async t=>{
+  const root=temporary(t),real=path.join(root,'real'),linked=path.join(root,'linked'),own=path.join(root,'own');
+  fs.mkdirSync(real);fs.mkdirSync(path.join(real,'empty'));
+  const type=process.platform==='win32'?'junction':'dir';
+  fs.symlinkSync(real,linked,type);fs.symlinkSync(path.join(real,'empty'),own,type);
+  try{
+    await assert.rejects(measureDevelopment({directory:own,samples:1,componentCounts:[2]}),/must not traverse links/);
+    assert.deepEqual(fs.readdirSync(own),[]);
+    const report=await measureDevelopment({directory:path.join(linked,'run'),samples:1,componentCounts:[2]});
+    assert.equal(report.passed,true);
+    for(const worker of report.workers){assert.equal(worker.exitCode,0);assert.equal(worker.sourceFilesRestored,true);}
+  }finally{removeLink(own);removeLink(linked);}
 });

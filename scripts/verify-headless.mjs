@@ -60,7 +60,9 @@ export function main(args=process.argv.slice(2)){
     report.image=JSON.parse(docker(['image','inspect',image]))[0].Id;
     docker(['volume','create','elnor-headless-output-v2']);docker(['volume','create','elnor-headless-home-v1']);
     report.containerId=docker(dockerRunArgs(name));created=true;console.log(`Container: ${name}`);
-    report.exitCode=Number(docker(['wait',name]));
+    // The container runs check, the full Node suite and the editor in sequence.
+    // Give those phases a combined budget independent of individual Docker calls.
+    report.exitCode=Number(docker(['wait',name],{timeout:30*60_000}));
   }catch(error){report.error=error.message;}
   finally{
     if(created){

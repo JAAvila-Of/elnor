@@ -1,0 +1,7 @@
+import "./unused.css";
+
+component Unused() {
+  ui {
+    p "Never rendered"
+  }
+}

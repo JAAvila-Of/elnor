@@ -1,0 +1,13 @@
+import "./field.css";
+
+component Field(label: string, hint?: string) {
+  event saved(value: string)
+
+  ui {
+    section .kit-field {
+      h2 label
+      p hint
+      button "Save field" => emit.saved(label)
+    }
+  }
+}

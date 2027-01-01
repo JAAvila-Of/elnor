@@ -17,7 +17,9 @@ function fixture(t){
   fs.writeFileSync(path.join(dir,'package.json'),'{"type":"module"}\n');
   fs.cpSync(source,root,{recursive:true});
   fs.mkdirSync(path.join(dir,'src'));
-  fs.copyFileSync(new URL('../src/form-schema.ts',import.meta.url),path.join(dir,'src/form-schema.ts'));
+  for(const file of ['src/form-schema.ts','src/page-link.ts']){
+    fs.copyFileSync(new URL('../'+file,import.meta.url),path.join(dir,file));
+  }
   const entry=path.join(root,'App.eln'),outputDir=path.join(dir,'output'),checkOutputDir=path.join(dir,'check');
   return {root,outputDir,build:()=>buildSurfaceProject(entry,{outputDir,checkOutputDir})};
 }

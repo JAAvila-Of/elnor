@@ -231,10 +231,33 @@ const cases = {
     return [await thenable, await 1, await undefined].join(",");`
 };
 
+// ECMA-262 DisposeResources puts the latest failure in error and the prior
+// completion in suppressed. The native wrapper text varies across engines.
+function disposalFailure(message) {
+  return {
+    log:['dispose bad second','dispose bad first'],
+    outcome:{
+      status:'error', name:'SuppressedError', message,
+      error:{name:'Error', message:'dispose bad first failed'},
+      suppressed:{
+        name:'SuppressedError', message,
+        error:{name:'Error', message:'dispose bad second failed'},
+        suppressed:{name:'Error', message:'body'}
+      }
+    }
+  };
+}
+
 for (const [name, body] of Object.entries(cases)) {
   test(`managed lowering matches native async: ${name}`, async () => {
     const native = await runNative(body);
     const managed = await runManaged(body);
+    if (name === 'await using failures chain SuppressedError') {
+      const message = 'An error was suppressed during disposal';
+      assert.deepEqual(managed, disposalFailure(message));
+      assert.deepEqual(native, disposalFailure(process.versions.bun ? '' : message));
+      return;
+    }
     assert.deepEqual(managed, native);
   });
 }

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
 import {Worker} from 'node:worker_threads';
 import {createAsyncLanguageService} from '../src/async-language-service.mjs';
 import {childSource, consumerSource} from './fixtures/recovery-cases.mjs';
@@ -8,6 +10,69 @@ import {childSource, consumerSource} from './fixtures/recovery-cases.mjs';
 const root = path.resolve('tests', 'async workspace');
 const child = path.join(root, 'Badge.eln'), consumer = path.join(root, 'Screen.eln');
 const healthy = consumerSource.replace('Badge la', 'Badge label="Ready"');
+
+test('the worker isolates project declarations and follows saved configuration changes', {timeout: 30000}, async t => {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'elnor-worker-types-'));
+  const client = createAsyncLanguageService({root: dir});
+  t.after(async () => { await client.dispose(); fs.rmSync(dir, {recursive: true, force: true}); });
+  const write = (name, text) => {
+    const file = path.join(dir, name);
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    fs.writeFileSync(file, text);
+    return file;
+  };
+  const config = JSON.stringify({version: 1, types: ['./globals.d.ts']});
+  const source = type => 'component App() {\n  state label: ' + type + ' = projectLabel;\n  ui { p (String(label)) }\n}\n';
+  const query = async (method, ...args) => (await client.query(method, args)).value;
+  const codes = async file => (await query('diagnostics', file)).map(d => d.code);
+  write('package.json', '{}');
+  write('elnor.json', config);
+  write('globals.d.ts', 'declare const projectLabel: string;');
+  write('nested/package.json', '{}');
+  const nestedConfig = write('nested/elnor.json', config);
+  const declaration = write('nested/globals.d.ts', 'declare const projectLabel: number;');
+  const outer = path.join(dir, 'App.eln'), inner = path.join(dir, 'nested', 'App.eln');
+  client.open(outer, source('string'));
+  client.open(inner, source('number'));
+  await client.ready();
+  assert.deepEqual(await codes(outer), []);
+  assert.deepEqual(await codes(inner), []);
+  const hover = async file => (await query('hover', file, client.text(file).indexOf('projectLabel'))).text;
+  assert.match(await hover(outer), /projectLabel: string/);
+  assert.match(await hover(inner), /projectLabel: number/);
+  const inputs = await query('classificationInputs');
+  assert.ok(inputs.includes(nestedConfig) && inputs.includes(declaration));
+  client.open(declaration, 'declare const projectLabel: boolean;');
+  assert.deepEqual(await codes(inner), ['TS2322']);
+  assert.deepEqual(await codes(outer), []);
+  client.close(declaration);
+  fs.unlinkSync(nestedConfig);
+  client.invalidateDisk(nestedConfig);
+  assert.deepEqual(await codes(inner), ['TS2304']);
+  assert.ok((await query('classificationInputs')).includes(nestedConfig));
+  write('nested/elnor.json', config);
+  client.invalidateDisk(nestedConfig);
+  assert.deepEqual(await codes(inner), []);
+  assert.deepEqual(await codes(outer), []);
+  const manifest = path.join(dir, 'nested/package.json');
+  fs.unlinkSync(manifest);
+  client.invalidateDisk(manifest);
+  assert.match(await hover(inner), /projectLabel: string/);
+  write('nested/package.json', '{}');
+  client.invalidateDisk(manifest);
+  assert.match(await hover(inner), /projectLabel: number/);
+  // A workspace-wide linking query must include each project's JS errors once.
+  client.invalidateDisk(write('shared.js', 'export {missing};\n'));
+  for (const [folder, file, type] of [['', outer, 'string'], ['nested/', inner, 'number']]) {
+    const index = write(folder + 'index.js', 'import "' + (folder ? '../' : './') + 'shared.js";\nexport const x = 1;\nexport {missing};\n');
+    client.invalidateDisk(index);
+    client.open(file, 'import {x} from "./index.js";\n' + source(type).replace('String(label)', 'String(label) + x'));
+  }
+  const errors = await query('javascriptDiagnostics');
+  assert.deepEqual(errors.map(d => [path.relative(dir, d.file), d.code]).sort(),
+    [['index.js', 'TS2304'], [path.join('nested', 'index.js'), 'TS2304'], ['shared.js', 'TS2304']]);
+});
+
 function setup(t) {
   const gate = new Int32Array(new SharedArrayBuffer(8));
   const workers = [];
@@ -182,4 +247,35 @@ test('rename rejects an imported on-disk component not owned by the caller docum
   client.open(consumer, source);
   await assert.rejects(client.query('rename', [consumer, source.indexOf('title=') + 2, 'heading']), /outside the versioned editor workspace/);
   assert.equal(client.text(consumer), source);
+});
+
+test('the worker resolves a component imported by name through an index document', {timeout: 20000}, async t => {
+  const {client} = setup(t);
+  const index = path.join(root, 'index.ts');
+  const named = healthy.replace('import Badge from "./Badge.eln";', 'import {Badge} from "./index.ts";');
+  client.open(index, 'export {default as Badge} from "./Badge.eln";\n');
+  client.open(consumer, named);
+  await client.ready();
+  assert.deepEqual((await client.query('diagnostics', [consumer])).value, []);
+  const definitions = await client.query('definitions', [consumer, named.indexOf('Badge label') + 2]);
+  assert.ok(definitions.value.some(d => d.file === child && d.start === childSource.indexOf('Badge')));
+  const hover = await client.query('hover', [consumer, named.indexOf('Badge label') + 2]);
+  assert.match(hover.value.text, /readonly label: string/);
+  client.open(index, 'export const Badge = 1;\n');
+  const diagnostics = await client.query('diagnostics', [consumer]);
+  assert.ok(diagnostics.value.some(d => d.code === 'ELN-COMPONENT-IMPORT' && /is a value, not a component/.test(d.message)));
+});
+
+test('the worker follows unsaved and saved edits of a JavaScript index', {timeout: 20000}, async t => {
+  const {client} = setup(t);
+  const index = path.join(root, 'index.mjs');
+  const named = healthy.replace('import Badge from "./Badge.eln";', 'import {Badge} from "./index.mjs";');
+  client.open(index, 'export {default as Badge} from "./Badge.eln";\n');
+  client.open(consumer, named);
+  await client.ready();
+  assert.deepEqual((await client.query('diagnostics', [consumer])).value, []);
+  client.open(index, 'export const Badge = 1;\n');
+  const diagnostics = await client.query('diagnostics', [consumer]);
+  assert.ok(diagnostics.value.some(d => d.code === 'ELN-COMPONENT-IMPORT' && /is a value, not a component/.test(d.message)));
+  assert.doesNotThrow(() => client.invalidateDisk(path.join(root, 'other.js')));
 });

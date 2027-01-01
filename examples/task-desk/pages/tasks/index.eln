@@ -1,0 +1,11 @@
+page task(id: TaskId)
+
+import type { Task as Item, TaskNavigation } from "../../types.js";
+import { task } from "./paths.js";
+import TaskDesk from "../../App.eln";
+
+component Task(initialTasks: Item[], navigation: TaskNavigation) {
+  ui {
+    TaskDesk initialTasks=initialTasks navigation=navigation destination=task
+  }
+}

@@ -1,6 +1,7 @@
-// The page owns its markup and mounts one widget per placeholder. widget.mjs
-// re-exports `mount` from the build, whose file names change on every build.
-import {mount} from './widget.mjs';
+// The page owns its markup and mounts one widget per placeholder. The build
+// is served under /widget/; host.html's import map sends this stable URL to
+// the current build's entry module.
+import {mount} from '/widget/entry.mjs';
 
 const answers = [];
 const status = document.getElementById('answers');

@@ -4,6 +4,7 @@ import {scope,text,button} from '../src/runtime.mjs';
 import {generate} from '../src/compiler.mjs';
 import {parseSurface} from '../src/parser.mjs';
 import {setupDOM,FakeNode} from './fake-dom.mjs';
+import {importGenerated} from './generated-module.mjs';
 
 for(const kind of ['text','button']){
   const make=(root,read,owner)=>kind==='text'?text(root,'span',read,owner):button(root,read,()=>{},owner);
@@ -30,7 +31,7 @@ test('generated literal captions support foreign owners exposing only own',async
   }});
   const source='component App() {\n ui {\n section {\n h1 "Title"\n button "Click" => console.log("click")\n }\n }\n}\n';
   const generated=generate(parseSurface(source,'App.eln'),{runtimeImport:new URL('../src/runtime.mjs',import.meta.url).href});
-  const {renderOwned}=await import('data:text/javascript,'+encodeURIComponent(generated));
+  const {renderOwned}=await importGenerated(generated);
   renderOwned(root,{}, {}, {},owner);
   assert.equal(root.descendants('h1')[0].textContent,'Title');
   const node=root.descendants('button')[0];assert.equal(node.textContent,'Click');assert.equal(node.listeners.click.length,1);

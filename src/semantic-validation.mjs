@@ -1,10 +1,13 @@
 import {validateFormTopology} from './form-validation.mjs';
 import {validateComponent} from './component-validation.mjs';
 import {durableJournalPattern} from './durable-members.mjs';
-import {sourceKey as canonical,sourceImport} from './source-identity.mjs';
+import {sourceKey as canonical,sourceImport,sourcePath} from './source-identity.mjs';
+import {libraryEscape} from './component-library.mjs';
+import {ordinarySurface,ordinarySurfaceMessage} from './component-imports.mjs';
 
 // Pure validation: callers own source loading, recovery and persistence.
-export function validateGraph(graph, {knownFiles = [...graph.keys()],moduleHost} = {}){
+// validate checks one component on its own; a caller may keep its results.
+export function validateGraph(graph, {knownFiles = [...graph.keys()],moduleHost,libraries,validate = ir=>validateComponent(ir,{moduleHost,libraries})} = {}){
   const errors=[];
   const indexed=new Map([...graph].map(([file,ir])=>[canonical(file),ir]));
   const known=new Set(knownFiles.map(canonical));
@@ -19,22 +22,32 @@ export function validateGraph(graph, {knownFiles = [...graph.keys()],moduleHost}
       message:`Journal "${group.journal}" is already used by action group '${first.group.name}' in ${first.ir.name}. Choose a unique journal name`});
   }
   for(const ir of graph.values()){
-    errors.push(...validateComponent(ir,{moduleHost}));
+    errors.push(...validate(ir));
     const imported=new Map();
     for(const imp of ir.imports.filter(i=>i.path.endsWith('.eln'))){
       const other=sourceImport(ir.filename,imp.path);
       const child=indexed.get(canonical(other));
-      if(child)imported.set(imp.local,child);
+      // A library's Surface file names none outside its package: the
+      // error is told where the path is written, with every import that
+      // leaves the package (validateImports), and nothing follows from it.
+      if(libraryEscape(imp.path,sourcePath(ir.filename),{cache:libraries}))imported.set(imp.local,null);
+      else if(child)imported.set(imp.local,child);
       else if(known.has(canonical(other)))imported.set(imp.local,null);
+      // An ordinary package's Surface file, which no tool reads: one error,
+      // which says why, and nothing that follows from it.
+      else if(ordinarySurface(other,libraries)){imported.set(imp.local,null);errors.push({code:'ELN-IMPORT',file:ir.filename,line:1,...imp.pathSpan,message:ordinarySurfaceMessage(imp.path)});}
       else errors.push({code:'ELN-IMPORT',file:ir.filename,line:1,...imp.pathSpan,message:`missing component import ${imp.path}`});
     }
+    // Once TypeScript has resolved the graph, a tag naming a binding of another
+    // module that is not a component was reported with what it resolved to.
+    const resolvedElsewhere=new Set(ir.componentNames?ir.imports.filter(imp=>!imp.path.endsWith('.eln')).flatMap(imp=>(imp.names??[]).map(name=>name.local)):[]);
     function walk(nodes,context='root'){
       for(const node of nodes){
         if(node.kind==='on' && context!=='component') errors.push({code:'ELN-EVENT-CONTEXT',file:ir.filename,line:node.line,...node.nameSpan,message:'on event must belong to a custom component'});
         if(node.kind==='fill' && context!=='component') errors.push({code:'ELN-SLOT-CONTEXT',file:ir.filename,line:node.line,...node.nameSpan,message:'fill must belong to a component'});
         if(node.kind==='component'){
           const child=imported.get(node.name);
-          if(!imported.has(node.name))errors.push({code:'ELN-COMPONENT-IMPORT',file:ir.filename,line:node.line,...node.nameSpan,message:`${node.name} must be imported from a .eln file`});
+          if(!imported.has(node.name)){if(!resolvedElsewhere.has(node.name))errors.push({code:'ELN-COMPONENT-IMPORT',file:ir.filename,line:node.line,...node.nameSpan,message:`${node.name} must be imported from a .eln file, or by name from a module that re-exports one`});}
           else if(child) {
             const on=node.children.filter(n=>n.kind==='on');
             const fills=node.children.filter(n=>n.kind==='fill');

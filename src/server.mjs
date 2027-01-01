@@ -2,8 +2,9 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import {DIST} from './compiler.mjs';
+import {createContentSecurityPolicy} from './content-security-policy.mjs';
 const port=Number(process.env.PORT||4183);
-export const csp="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+export const csp=createContentSecurityPolicy();
 const types={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json'};
 export function createServer({dist=DIST,renderIndex}={}){
   const root=path.resolve(dist);

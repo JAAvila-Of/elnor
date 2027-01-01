@@ -24,7 +24,7 @@ test('configuration CLI reports the fixed profile and an ignored root config wit
   const root=fixture(t),file=path.join(root,'tsconfig.json'),source='not even JSON: this file is not loaded';fs.writeFileSync(file,source);
   const result=spawnSync(process.execPath,[cli,'--root',root],{encoding:'utf8'});
   assert.equal(result.status,0,result.stderr);
-  const report=JSON.parse(result.stdout);assert.equal(report.profile,'elnor-mvp-fixed');
+  const report=JSON.parse(result.stdout);assert.equal(report.profile,'elnor-browser-v2');
   assert.deepEqual(report.rootConfig,{file,present:true,applied:false});
   assert.equal(report.compilerOptions.strict,true);assert.equal(report.compilerOptions.module,'NodeNext');
   assert.equal(fs.readFileSync(file,'utf8'),source);assert.deepEqual(fs.readdirSync(root),['tsconfig.json']);
@@ -33,7 +33,7 @@ test('configuration CLI reports the fixed profile and an ignored root config wit
 function analyze(t,root,source){
   const file=path.join(root,'Screen.eln');fs.writeFileSync(file,source);
   const service=createSurfaceLanguageService({root});t.after(()=>service.dispose());service.open(file,source);
-  return {service,file,cli:typecheckGraph(new Map([[file,parseSurface(source,file)]]),path.join(root,'check')),
+  return {service,file,cli:typecheckGraph(new Map([[file,parseSurface(source,file)]])),
     editor:service.diagnostics(file)};
 }
 function hasCode(result,code){
@@ -79,7 +79,7 @@ test('the worker uses the reported fixed profile while root config edits remain 
   const client=createAsyncLanguageService({root});t.after(()=>client.dispose());
   client.open(file,'component Screen() { state label: string = null; ui { span label } }');
   const first=await client.query('diagnostics',[file]);assert.ok(first.value.some(d=>d.code==='TS2322'));
-  const report=client.configuration();assert.equal(report.profile,'elnor-mvp-fixed');report.compilerOptions.types.push('ambient');report.compilerOptions.strict=false;
+  const report=client.configuration();assert.equal(report.profile,'elnor-browser-v2');report.compilerOptions.types.push('ambient');report.compilerOptions.strict=false;
   assert.equal(client.configuration().compilerOptions.strict,true);assert.deepEqual(client.configuration().compilerOptions.types,[]);
   fs.writeFileSync(config,'invalid JSON remains ignored');await client.restart();
   assert.ok((await client.query('diagnostics',[file])).value.some(d=>d.code==='TS2322'));

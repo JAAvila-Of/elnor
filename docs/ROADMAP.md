@@ -1,8 +1,7 @@
 # Elnor roadmap
 
-Status on 2027-01-01. **Phases 1 and 2 are closed. Phase 3 (routing and
-pages) is the only active phase.** It ends when both the routed single-page
-application and the multi-page application pass their browser flows.
+Status on 2027-01-01. **Phases 1 through 3 are closed.** Phase 4 covers
+server actions, authentication and authorization.
 
 This page is the single entry point to the plan. The
 [goals](../GOALS.md) say why Elnor exists and what it must not trade away, the
@@ -55,8 +54,8 @@ runs in CI on Linux, Windows and macOS; its flows are in `tests/browser/`.
 | App that uses npm packages, web fonts and icon libraries | `npm-packages`, `assets`, `declared-origins`, `vite-host` | Node tests; browser matrix compares CLI and Vite output | Nothing for the example |
 | Component library consumed by another project | `component-library`, consumed by `library-app` | Node tests; browser matrix, with the library copied and linked | Nothing |
 | Elnor components added to an existing Vite project | [`vite-host`](../examples/vite-host/README.md) | Node tests; browser matrix in development and preview | Experimental, one Surface entry per application |
-| Single-page app with routes | `task-desk`, `page-navigation` | Browser matrix, including draft protection and late loads | Experimental, phase 3 acceptance pending |
-| Multi-page app | `page-navigation` | Browser matrix with native document navigation | Experimental, phase 3 acceptance pending |
+| Single-page app with routes | `task-desk`, `page-navigation` | Browser matrix, including draft protection and late loads | Passed, experimental |
+| Multi-page app | `page-navigation` | Browser matrix with native document navigation | Passed, experimental |
 | App whose BFF owns the database, through server actions | none | none | Server actions (phase 4) |
 | App whose BFF sits in front of another API | none | none | Server actions (phase 4) |
 | App with sign-in, sessions and data per user | none | none | Server actions and authentication (phase 4) |
@@ -164,7 +163,12 @@ flows in Edge on Windows with both Node and Bun. Run `npm run test:browser` and 
 | Can another project consume a component library? | [Library consumer](../tests/browser/component-library.browser.mjs) checks copied and linked packages, subpaths, props, events and styles. | The consumer compiles the library source. |
 | Can an existing Vite page use Surface? | [Vite host](../examples/vite-host/README.md) passes a prop and receives an event in development and preview. A broken edit leaves the last working component usable. | One entry. Successful edits reload the page and reset local state. |
 
-### First routing experiment
+### Routing and pages
+
+Phase 3 closed on 2027-01-01. In the [acceptance run](https://github.com/JAAvila-Of/elnor/actions/runs/53175875664),
+all 15 applications passed all 84 browser flows with both Node and Bun
+on Windows, Ubuntu and macOS. The browser was Edge on Windows and Chrome
+on Ubuntu and macOS. The page APIs remain experimental.
 
 The [experimental page destinations](mvp/PAGE-ROUTES.md) support typed
 links and matching from the same page declarations. The build and language

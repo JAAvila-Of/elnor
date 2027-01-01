@@ -42,7 +42,7 @@
     "lucide-static": "1.88.0",
     "modern-normalize": "3.0.1",
     "nanoid": "6.0.2",
-    "parse5": "8.0.0",
+    "parse5": "8.1.1",
     "playwright-core": "1.65.0",
     "typescript": "^5.8.3",
     "vite": "8.4.6"

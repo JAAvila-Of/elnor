@@ -17,7 +17,7 @@ async function fixture(t,main,children={}){
   for(const [name,source] of Object.entries({Main:main,...children})){
     const file=path.join(dir,name+'.eln');fs.writeFileSync(file,source);graph.set(file,parseSurface(source,file));
   }
-  assert.deepEqual(typecheckGraph(graph,path.join(dir,'check')),[]);
+  assert.deepEqual(typecheckGraph(graph),[]);
   const output=path.join(dir,'out'),built=emitGraph(graph,output);
   const load=async name=>import(pathToFileURL(path.join(output,built.components.find(record=>record.name===name).file)).href);
   const {mount}=await load('Main'),runtime=await import(pathToFileURL(path.join(output,'runtime.mjs')).href);

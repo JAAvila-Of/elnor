@@ -73,7 +73,8 @@ export async function startPilot({database,seed=false,faults=false,port=0,receip
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
   const built=buildSurfaceProject(path.join(home,'App.eln'),{outputDir:path.join(output,'build'),checkOutputDir:path.join(output,'check')});
   const ready=await startProvider({initialize:seed}),identity={id:'local-task-fixture',scope:'alice',epoch:ready.epoch};
-  const modules = createModulePlanner();
+  // Module names are relative to the project root the build used.
+  const modules = createModulePlanner(undefined, {root: built.root});
   const client = modules.include('./client.js', path.join(home, 'serve.mjs'));
   if (client.errors.length) throw Error(client.errors.map(error => error.message).join('\n'));
   const schema = modules.include('../task-desk/task-input-schema.js', path.join(home, 'serve.mjs'));

@@ -1,0 +1,7 @@
+component Button(text: string, tone?: "primary" | "quiet") {
+  event pressed()
+
+  ui {
+    button class=(`kit-button kit-button-${tone ?? "quiet"}`) (text) => emit.pressed()
+  }
+}

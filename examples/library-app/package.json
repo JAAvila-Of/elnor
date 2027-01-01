@@ -1,0 +1,8 @@
+{
+  "name": "elnor-library-app",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "elnor-example-kit": "file:../component-library"
+  }
+}

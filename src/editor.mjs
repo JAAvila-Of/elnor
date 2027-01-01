@@ -4,19 +4,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getTs } from './typescript.mjs';
+import {resolveModule,resolutionMode} from './module-resolution.mjs';
 import {graphFor,EXAMPLES} from './compiler.mjs';
-import {typecheckGraph} from './checker.mjs';
+import {typecheckGraph,virtualCheckSource} from './checker.mjs';
 import {createTypeScriptOptions} from './typescript-configuration.mjs';
 import {sourceHash,sourceKey,sourceImport} from './source-identity.mjs';
 const ts=getTs();
 const ROOT=fileURLToPath(new URL('..',import.meta.url));
 
 export function languageServiceProbe(entry='UserEditor',{outputDir=path.join(ROOT,'.elnor','probe-check')}={}) {
-  const graph=graphFor(entry),diagnostics=typecheckGraph(graph,outputDir);
+  const graph=graphFor(entry),diagnostics=typecheckGraph(graph);
   if(diagnostics.length)throw Error('Typecheck failed before probe');
   const dir=path.resolve(outputDir,'examples','components');
   const records=[...graph.values()];
+  // The probe writes the checker's projections to files of its own, named by
+  // each Surface file's hash, and reads them from disk.
+  fs.mkdirSync(dir,{recursive:true});
   const virtual=ir=>path.join(dir,sourceHash(ir.filename)+'.eln.mts');
+  for(const ir of records)fs.writeFileSync(virtual(ir),virtualCheckSource(ir).source);
   const target=file=>records.find(ir=>sourceKey(ir.filename)===sourceKey(path.join(EXAMPLES,file+'.eln')));
   const main=virtual(target(entry)),list=target('UserList');
   const src=fs.readFileSync(main,'utf8');
@@ -39,13 +44,16 @@ export function languageServiceProbe(entry='UserEditor',{outputDir=path.join(ROO
     readDirectory:ts.sys.readDirectory,
     directoryExists:ts.sys.directoryExists,
     realpath:ts.sys.realpath,
-    resolveModuleNames:(names,containingFile)=>names.map(name=>{
-      const ir=originals.get(sourceKey(containingFile));
-      if(ir&&name.endsWith('.eln.mjs')){
-        const file=virtuals.get(sourceKey(sourceImport(ir.filename,name.slice(0,-4))));
-        return file?{resolvedFileName:file,extension:ts.Extension.Mts}:undefined;
+    resolveModuleNameLiterals:(literals,containingFile,redirected,options,sourceFile)=>literals.map(literal=>{
+      const name=literal.text,ir=originals.get(sourceKey(containingFile));
+      // As in the checker: a Surface file is its virtual module where a
+      // virtual module or a local module names it by its .eln path.
+      const surface=/^\.\.?\/.*\.eln$/.test(name)?name:undefined;
+      if(surface){
+        const file=virtuals.get(sourceKey(sourceImport(ir?ir.filename:containingFile,surface)));
+        return {resolvedModule:file?{resolvedFileName:file,extension:ts.Extension.Mts}:undefined};
       }
-      return ts.resolveModuleName(name,ir?.filename??containingFile,opts,host).resolvedModule;
+      return {resolvedModule:resolveModule(name,ir?.filename??containingFile,opts,host,resolutionMode(sourceFile,literal,options))};
     }),
   };
   const ls=ts.createLanguageService(host,ts.createDocumentRegistry());

@@ -222,7 +222,7 @@ test('formatting preserves typechecking, emitted state, component events and dis
     const file=path.join(root,name+'.eln'),source=unindent(fs.readFileSync('examples/authoring/'+name+'.eln','utf8'));fs.writeFileSync(file,source);
     before.set(file,parseSurface(source,file));after.set(file,parseSurface(formatted(source).text,file));
   }
-  assert.deepEqual(typecheckGraph(before,path.join(root,'check-before')),[]);assert.deepEqual(typecheckGraph(after,path.join(root,'check-after')),[]);
+  assert.deepEqual(typecheckGraph(before),[]);assert.deepEqual(typecheckGraph(after),[]);
   const observations=[];
   for(const [name,graph] of [['before',before],['after',after]]){
     const output=path.join(root,name),emitted=emitGraph(graph,output),entry=emitted.components.find(item=>item.source.endsWith('App.eln'));

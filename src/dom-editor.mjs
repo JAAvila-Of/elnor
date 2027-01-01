@@ -1,11 +1,16 @@
 // Editor-only recovery; the strict parser and emitted runtime are unchanged.
-import {getTs} from './typescript.mjs';
+import {lazyTs} from './typescript.mjs';
 import {parseSurface,supportsDisabled,supportsFieldError,supportsInputCallback} from './parser.mjs';
-const ts=getTs(),containers=['form','section','main','article','header','div','ul','li','footer','nav','fieldset'];
-const tags=[...containers,'h1','h2','h3','p','strong','small','span','output','legend','button','input','textarea','checkbox','select','submit','reset'];
+// Elnor's TypeScript, loaded at its first use rather than when this module
+// is (lazyTs): Elnor's TypeScript server plugin bundles this module and must
+// not load a second TypeScript for a project that never needs it.
+const ts=lazyTs;
+const containers=['form','section','main','article','header','div','ul','li','footer','nav','fieldset'];
+const tags=[...containers,'a','h1','h2','h3','p','strong','small','span','output','legend','button','input','textarea','checkbox','select','submit','reset'];
 const hostPattern=new RegExp('^[ \\t]*('+tags.join('|')+')[ \\t]+');
-function namesFor(tag){return ['class',...(supportsDisabled(tag)?['disabled']:[]),...(tag==='button'?['aria-pressed','aria-current']:[]),...(supportsFieldError(tag)?['error']:[]),...(tag==='form'?['focus-invalid']:[]),...(supportsInputCallback(tag)?['on-input']:[])];}
+function namesFor(tag){return ['class',...(tag==='a'?['href']:[]),...(supportsDisabled(tag)?['disabled']:[]),...(tag==='button'?['aria-pressed','aria-current']:[]),...(supportsFieldError(tag)?['error']:[]),...(tag==='form'?['focus-invalid']:[]),...(supportsInputCallback(tag)?['on-input']:[])];}
 const recoveryProperties = new Map([
+ ['href',{name:'aria-current',key:'ariaCurrent',originalKey:'href'}],
  ['error',{name:'aria-pressed',key:'ariaPressed',originalKey:'error'}],
  ['focus-invalid',{name:'aria-pressed',key:'ariaPressed',originalKey:'focusInvalid'}],
  ['on-input',{name:'aria-current',key:'ariaCurrent',originalKey:'onInput'}],

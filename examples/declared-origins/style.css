@@ -1,0 +1,4 @@
+.gallery { font-family: system-ui, sans-serif; }
+.declared, .undeclared { width: 16rem; height: 6rem; padding: 0.5rem; background-size: cover; }
+.declared { background-image: url(http://127.0.0.1:4391/pixel.png); }
+.undeclared { background-image: url(http://127.0.0.1:4392/pixel.png); }

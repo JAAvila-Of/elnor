@@ -1,0 +1,20 @@
+import {nanoid} from "nanoid";
+import {themeFrom} from "./model.ts";
+
+component App() {
+  state id: string = nanoid(8);
+  state theme: string = themeFrom("theme=dark; lang=en");
+
+  action regenerate() {
+    id = nanoid(8);
+  }
+
+  ui {
+    section .packages {
+      h1 "npm packages"
+      p id
+      p theme
+      button "New ID" => regenerate()
+    }
+  }
+}

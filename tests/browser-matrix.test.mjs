@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {loadApplications} from '../scripts/browser-matrix.mjs';
-import {browserChannel, runMatrix} from './browser/harness.mjs';
+import {browserChannel, hostCsp, runMatrix} from './browser/harness.mjs';
+import {createContentSecurityPolicy} from '../src/content-security-policy.mjs';
+
+test('browser hosts use the generated policy including local fonts and directive order', () => {
+  assert.equal(hostCsp(), createContentSecurityPolicy());
+  assert.equal(hostCsp({connectSelf: true}), createContentSecurityPolicy({connectSelf: true}));
+  assert.match(hostCsp(), /font-src 'self'; connect-src 'none';/);
+});
 
 // A stand-in for a Playwright browser: enough of a context to run flows, and a
 // way for a test to raise a page error or a CSP report from a page.
@@ -10,7 +17,7 @@ function fakeBrowser() {
   return {
     contexts,
     async newContext() {
-      const listeners = {page: [], request: []};
+      const listeners = {page: [], request: [], requestfailed: []};
       const context = {
         closed: false, bindings: {},
         setDefaultTimeout() {},
@@ -25,6 +32,11 @@ function fakeBrowser() {
             raise(message) { for (const listener of pageListeners.pageerror) listener(Error(message)); },
             violate(directive) { context.bindings.__elnorReportViolation({}, {directive, blocked: 'inline'}); },
             request(url) { for (const listener of listeners.request) listener({url: () => url}); },
+            block(url) {
+              const request = {url: () => url, failure: () => ({errorText: 'csp'})};
+              for (const listener of listeners.request) listener(request);
+              for (const listener of listeners.requestfailed) listener(request);
+            },
           };
           for (const listener of listeners.page) listener(page);
           return page;
@@ -93,7 +105,7 @@ test('an application that cannot start is reported and the others still run', as
 
 test('the matrix loads one application per description file', async () => {
   const names = (await loadApplications()).map(item => item.name);
-  assert.deepEqual(names, ['authoring', 'components', 'durable-save', 'embedded-widget', 'persistent-task-desk', 'task-desk']);
+  assert.deepEqual(names, ['assets-dev', 'assets', 'authoring', 'component-imports', 'component-library', 'components', 'declared-origins', 'durable-save', 'embedded-widget', 'keyed-focus', 'npm-packages', 'page-navigation', 'persistent-task-desk', 'task-desk', 'vite-host']);
   await assert.rejects(loadApplications(['missing']), /Unknown application: missing/);
 });
 
@@ -102,4 +114,38 @@ test('the browser channel defaults by platform and refuses others', () => {
   assert.equal(browserChannel({}, 'linux'), 'chrome');
   assert.equal(browserChannel({ELNOR_BROWSER: 'msedge'}, 'darwin'), 'msedge');
   assert.throws(() => browserChannel({ELNOR_BROWSER: 'firefox'}, 'linux'), /chrome or msedge/);
+});
+
+test("requests to an application's allowed origins are not foreign", async () => {
+  const closed = [];
+  const requesting = (name, target, allowedOrigins) => ({
+    name,
+    async start() { return {url: 'http://127.0.0.1:4000', allowedOrigins, close: async () => closed.push(name)}; },
+    flows: [{name: name + ' flow 1', async run({page}) { page.request(target); }}],
+  });
+  const report = await runMatrix([
+    requesting('allowed', 'http://127.0.0.1:4001/pixel.png', ['http://127.0.0.1:4001']),
+    requesting('other', 'http://127.0.0.1:4002/pixel.png', ['http://127.0.0.1:4001']),
+    requesting('none', 'http://127.0.0.1:4001/pixel.png', undefined),
+  ], fakeBrowser());
+  assert.deepEqual(report.applications.map(result => [result.name, result.passed]),
+    [['allowed', true], ['other', false], ['none', false]]);
+  assert.match(report.applications[1].error, /Requests to other origins: http:\/\/127\.0\.0\.1:4002\/pixel\.png/);
+  assert.deepEqual(closed, ['allowed', 'other', 'none']);
+});
+
+test('a request the browser blocked by CSP is not foreign, but its violation still counts', async () => {
+  const closed = [];
+  const blocking = (name, take) => ({
+    name,
+    async start() { return {url: 'http://127.0.0.1:4000', close: async () => closed.push(name)}; },
+    flows: [{name: name + ' flow 1', async run({page, takeViolations}) {
+      page.block('http://127.0.0.1:4002/pixel.png');
+      page.violate('img-src');
+      if (take) assert.equal((await takeViolations()).length, 1);
+    }}],
+  });
+  const report = await runMatrix([blocking('taken', true), blocking('left', false)], fakeBrowser());
+  assert.deepEqual(report.applications.map(result => [result.name, result.passed]), [['taken', true], ['left', false]]);
+  assert.match(report.applications[1].error, /Unexpected CSP violations/);
 });

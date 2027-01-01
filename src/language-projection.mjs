@@ -92,6 +92,9 @@ export function projectSurface(source, filename) {
   const c = span => map.copy(span);
   const property = span => {if(span?.length===0)map.segments.push({originalStart:span.start,generatedStart:map.source.length,length:0});c(span);};
   const propContexts = [], guardChecks = [], recoveryTails = [], ownerChecks = [];
+  // Where the parameters of each event handler of a component tag are in
+  // the generated text (untypedTagHandler in component-imports.mjs).
+  const handlerParams = [];
   // Generated offsets of component bindings and of async actions outside a
   // group, for the stale write warning.
   const bindingOffsets = [], staleWriteChecks = [];
@@ -108,15 +111,9 @@ export function projectSurface(source, filename) {
   const managedRanges = [];
   const durableNames = durableHelperNames(ir);
   let disposalOffset = -1;
+  // The header is the Surface file's own text, its paths as written.
   if (ir.header) {
-    let cursor = ir.headerSpan.start;
-    for (const imp of ir.imports.filter(i => i.path.endsWith('.eln'))) {
-      const end = imp.pathSpan.start + imp.pathSpan.length;
-      c({start: cursor, length: end - cursor});
-      g('.mjs');
-      cursor = end;
-    }
-    c({start: cursor, length: ir.headerSpan.start + ir.headerSpan.length - cursor});
+    c(ir.headerSpan);
     g('\n');
   }
   if (durableNames) g(durableHelpers(durableNames) + '\n');
@@ -225,6 +222,7 @@ export function projectSurface(source, filename) {
       if(node.errorSpan){g('((__elnor_error: string) => {})((');property(node.errorSpan);g('));\n');}
       if(node.focusInvalidSpan){g('((__elnor_focus_invalid: boolean) => {})((');property(node.focusInvalidSpan);g('));\n');}
       if(node.onInputSpan){g('((__elnor_on_input: (value: string) => void) => {})((');property(node.onInputSpan);g('));\n');}
+      if(node.hrefSpan){g('((to: {readonly href: string & {readonly __elnorLocalPath: true}}) => {})((');property(node.hrefSpan);g('));\n');}
       if(node.classSpan){g('((__elnor_class: string) => {})((');property(node.classSpan);g('));\n');}
       if(node.domPrefixRecovery)continue;
       if (node.kind === 'container' || node.kind === 'fill') { if(node.submitSpan){g('void (');c(node.submitSpan);g(');\n');}if(node.resetSpan){g('void (');c(node.resetSpan);g(');\n');} nodes(node.children); continue; }
@@ -247,7 +245,11 @@ export function projectSurface(source, filename) {
         propContexts.push({node, generatedPosition: objectStart});
         g('}, {');
         for (const listener of node.children.filter(n => n.kind === 'on')) {
-          c(listener.nameSpan); g(': ('); c(listener.paramSpan); g(') => ('); c(listener.exprSpan); g('),');
+          c(listener.nameSpan); g(': (');
+          const paramsStart = map.source.length;
+          c(listener.paramSpan);
+          handlerParams.push({start: paramsStart, end: map.source.length});
+          g(') => ('); c(listener.exprSpan); g('),');
         }
         g('}, {');
         const content = node.children.filter(n => n.kind !== 'on' && n.kind !== 'fill');
@@ -265,20 +267,22 @@ export function projectSurface(source, filename) {
     }
   }
   nodes(ir.ui);
-  g('}\nexport default function '); c(ir.nameSpan); g('(__props: {');
+  // TypeScript prints these parameter names in diagnostics. Keep them in
+  // sync with componentContract while mapping each authored span below.
+  g('}\nexport default function '); c(ir.nameSpan); g('(props: {');
   for (const prop of ir.params) {
     g('readonly '); c(prop.nameSpan); g(prop.optional ? '?: ' : ': ');
     if (prop.typeSpan) c(prop.typeSpan); else g('unknown');
     g(';');
   }
-  g('}, __events?: {');
+  g('}, events?: {');
   for (const event of ir.events) {
     c(event.nameSpan); g('?: (');
     event.params.forEach((p, i) => { if (i) g(', '); c(p.rawSpan); });
     g(') => void;');
   }
-  g('}, __slots?: {');
+  g('}, slots?: {');
   for (const slot of ir.slots) g(`${slot}?: () => void;`);
   g('}): void {}\n');
-  return {ir, map, errors, propContexts, guardChecks, recoveryTails, ownerChecks, bindingOffsets, staleWriteChecks, actionOffsets, disposalOffset, durable, generatedTypeRanges, managed, managedRanges};
+  return {ir, map, errors, propContexts, guardChecks, recoveryTails, ownerChecks, bindingOffsets, staleWriteChecks, actionOffsets, disposalOffset, durable, generatedTypeRanges, handlerParams, managed, managedRanges};
 }

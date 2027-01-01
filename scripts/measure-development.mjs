@@ -7,16 +7,19 @@ import {fork} from 'node:child_process';
 import {randomUUID,createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {fileURLToPath} from 'node:url';
+import {refusedLink} from '../src/link-policy.mjs';
 
 const script=fileURLToPath(import.meta.url),repo=fileURLToPath(new URL('../',import.meta.url));
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const environment=()=>({node:process.version,platform:process.platform,arch:process.arch,
   osRelease:os.release(),cpu:os.cpus()[0]?.model,logicalCPUs:os.cpus().length,totalMemoryBytes:os.totalmem()});
-function plain(file){
-  for(let current=path.resolve(file);;current=path.dirname(current)){
-    if(fs.lstatSync(current,{throwIfNoEntry:false})?.isSymbolicLink())throw Error('Measurement paths must not traverse links');
-    if(path.dirname(current)===current)break;
-  }
+// A link at root (the measurement directory, which holds each fixture) or
+// below it would lead a write somewhere root does not hold, and is refused;
+// a link above root is where the user keeps it (macOS links /var, so the
+// temporary directory sits below one), as for Elnor's own output
+// (link-policy.mjs).
+function plain(file,root=file){
+  if(refusedLink(file,{root}))throw Error('Measurement paths must not traverse links');
 }
 export function summarizeSamples(samples){
   const groups=new Map();
@@ -48,7 +51,7 @@ function fixture(root,components,samples,mode){
   fs.writeFileSync(path.join(root,'plan.json'),JSON.stringify(plan,null,2),{flag:'wx'});return plan;
 }
 async function worker(planFile){
-  plain(planFile);const plan=JSON.parse(fs.readFileSync(planFile,'utf8')),root=path.dirname(path.resolve(planFile));
+  plain(planFile,path.dirname(path.dirname(path.resolve(planFile))));const plan=JSON.parse(fs.readFileSync(planFile,'utf8')),root=path.dirname(path.resolve(planFile));
   assert.equal(plan.kind,'elnor-development-measurement-fixture-v1');assert.equal(plan.root,root);
   for(const [file] of plan.originals)assert.ok(path.resolve(root,file).startsWith(root+path.sep));
   const importStart=performance.now();
@@ -127,7 +130,7 @@ async function worker(planFile){
     if(timer)clearInterval(timer);
     for(const waiter of waiters)clearTimeout(waiter.timeout);
     if(dev){dev.stop();await new Promise(resolve=>{dev.server.close(resolve);dev.server.closeAllConnections();});}
-    for(const [file,text] of plan.originals){plain(path.join(root,file));fs.writeFileSync(path.join(root,file),text);}
+    for(const [file,text] of plan.originals){plain(path.join(root,file),path.dirname(root));fs.writeFileSync(path.join(root,file),text);}
     report.sourceFilesRestored=Object.entries(plan.initialHashes).every(([file,hash])=>digest(fs.readFileSync(path.join(root,file)))===hash);
     report.passed=report.passed&&report.sourceFilesRestored;report.rssAtEndBytes=process.memoryUsage().rss;
     fs.writeFileSync(path.join(root,'result.json'),JSON.stringify(report,null,2),{flag:'wx'});

@@ -8,6 +8,7 @@ import {execFileSync,spawnSync} from 'node:child_process';
 import {createAuthoringSession,defaultPort} from '../scripts/authoring-session.mjs';
 import {setupDOM,FakeNode,tick} from './fake-dom.mjs';
 import {formatAuthoringDiagnostics} from '../scripts/authoring-diagnostics.mjs';
+import {skipUnderBun} from './runtime.mjs';
 
 function fixture(t){
   const temporary=fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()),'elnor-authoring-'));
@@ -57,7 +58,7 @@ test('parse errors and missing imports are reported against source paths',t=>{
   f.write('Counter.eln',original.slice(0,original.lastIndexOf('}')));
   assert.ok(f.session.check().diagnostics.some(d=>d.code==='ELN-PARSE-003'&&d.file.endsWith('Counter.eln')));
   f.write('Counter.eln',original);fs.unlinkSync(path.join(f.workspace,'Counter.eln'));
-  assert.ok(f.session.check().diagnostics.some(d=>d.code==='ENOENT'&&d.file.endsWith('Counter.eln')));
+  assert.ok(f.session.check().diagnostics.some(d=>d.code==='ELN-IMPORT'&&d.file.endsWith('App.eln')&&d.message==='missing component import ./Counter.eln'));
 });
 test('checking does not execute an application initializer',t=>{
   const f=fixture(t);f.session.setup();
@@ -94,11 +95,17 @@ test('authoring preview serves generated modules with the existing restrictive C
     assert.match((await fetch(base+'/'+built.entry)).headers.get('content-type'),/javascript/);
   }finally{await new Promise(resolve=>server.close(resolve));}
 });
-test('the default authoring port is not rejected by fetch before network dispatch',async()=>{
+test('the default authoring port is not rejected by fetch before network dispatch',skipUnderBun('uses the undici dispatcher option of Node fetch'),async()=>{
   assert.equal(defaultPort,4184);
   const seen=[];
-  const dispatcher={dispatch(options,handler){seen.push(options);handler.onError(new Error('authoring-port-probe'));return true;}};
-  await assert.rejects(fetch('http://127.0.0.1:'+defaultPort+'/',{dispatcher}),error=>error.cause?.message==='authoring-port-probe');
+  const probe = new Error('authoring-port-probe');
+  const dispatcher = {
+    dispatch(options) {
+      seen.push(options);
+      throw probe;
+    }
+  };
+  await assert.rejects(fetch('http://127.0.0.1:'+defaultPort+'/',{dispatcher}), error => error.cause === probe);
   assert.equal(seen.length,1);
 });
 
@@ -227,12 +234,12 @@ test('authoring error context uses the checked source snapshot after disk change
   assert.equal(f.read('App.eln'),original);
 });
 
-test('authoring missing-file diagnostics retain failure status without fabricated source context',t=>{
+test('authoring missing-file diagnostics retain failure status and point at the import',t=>{
   const f=fixture(t);f.session.setup();fs.unlinkSync(path.join(f.workspace,'Counter.eln'));
   const script=fileURLToPath(new URL('../scripts/authoring-session.mjs',import.meta.url));
   const failed=spawnSync(process.execPath,[script,'check','--workspace',f.workspace],{encoding:'utf8'});
-  assert.equal(failed.status,1);assert.match(failed.stderr,/ENOENT/);assert.match(failed.stderr,/Counter\.eln:1:/);
-  assert.doesNotMatch(failed.stderr,/\d+ \|/);assert.match(failed.stderr,/Check failed/);
+  assert.equal(failed.status,1);assert.match(failed.stderr,/ELN-IMPORT/);assert.match(failed.stderr,/App\.eln:1:/);
+  assert.match(failed.stderr,/1 \|\s+import Counter from "\.\/Counter\.eln";/);assert.match(failed.stderr,/Check failed/);
 });
 
 test('authoring context retains Unicode and CRLF lines, escapes terminal controls and omits unknown ranges',()=>{
@@ -243,4 +250,53 @@ test('authoring context retains Unicode and CRLF lines, escapes terminal control
   const first=formatAuthoringDiagnostics([{code:'ELN-TEST',file,line:1,message:'first line'}],sources);assert.match(first,/café 😀/);
   for(const line of [0,999,undefined])assert.doesNotMatch(formatAuthoringDiagnostics([{code:'ELN-TEST',file,line,message:'unmapped'}],sources),/\d+ \|/);
   assert.doesNotMatch(formatAuthoringDiagnostics([{code:'TS2322',file:'Dependency.mts',line:1,message:'ordinary dependency'}],sources),/\d+ \|/);
+});
+
+test('the authoring session builds named component imports',async t=>{
+  const f=fixture(t);f.session.setup();
+  fs.mkdirSync(path.join(f.workspace,'ui'));f.write('package.json','{"type":"module"}');
+  f.write('ui/index.ts','export {default as Counter} from "../Counter.eln";\nexport {double} from "./double.ts";\n');
+  f.write('ui/double.ts','export const double = (value: number): number => value * 2;\n');
+  f.write('App.eln',f.read('App.eln').replace('import Counter from "./Counter.eln";','import {Counter as Clicker, double} from "./ui/index.ts";')
+    .replace('Counter label=','Clicker label=').replace('`Last event: ${latest}`','`Last event: ${double(latest)}`'));
+  assert.deepEqual(f.session.check().diagnostics,[]);
+  const built=f.session.build();assert.equal(built.components,2);
+  const {mount}=await import(pathToFileURL(path.join(built.output,built.entry)).href);
+  setupDOM();const target=new FakeNode('root');const stop=mount(target,{});
+  assert.match(target.textContent,/Clicks: 0/);target.descendants('button')[0].click();await tick();
+  assert.match(target.textContent,/Clicks: 1/);assert.match(target.textContent,/Last event: 2/);
+  stop();
+  f.write('App.eln',f.read('App.eln').replace('Clicker label=','Clicker missing='));
+  assert.ok(f.session.check().diagnostics.some(d=>d.code==='TS2353'&&d.file===path.join(f.workspace,'App.eln')));
+});
+// A library's files are named by package in what the session reports, as
+// check:project names them.
+test('the authoring check names a library\'s files by package',t=>{
+  const f=fixture(t);f.session.setup();
+  const kit=path.join(f.workspace,'node_modules','my-kit');
+  fs.mkdirSync(path.join(kit,'src'),{recursive:true});
+  fs.writeFileSync(path.join(f.workspace,'package.json'),'{"private":true,"type":"module"}');
+  fs.writeFileSync(path.join(kit,'package.json'),JSON.stringify({name:'my-kit',version:'1.0.0',type:'module',exports:{'.':{elnor:'./src/index.ts'}},peerDependencies:{elnor:'*'}}));
+  fs.writeFileSync(path.join(kit,'src','index.ts'),'export {default as Badge} from "./Badge.eln";\nconst wrong: number = "a";\nexport {wrong};\n');
+  fs.writeFileSync(path.join(kit,'src','Badge.eln'),'component Badge() {\n  ui {\n    p "badge"\n  }\n}\n');
+  f.write('App.eln','import {Badge} from "my-kit";\n\ncomponent App() {\n  ui {\n    Badge\n  }\n}\n');
+  const {diagnostics}=f.session.check();
+  assert.deepEqual(diagnostics.map(d=>[d.code,d.file,d.line]),[['TS2322','my-kit/src/index.ts',2]]);
+});
+// What is a package's file is asked from the session's project, as in
+// check:project: a workspace kept under some node_modules path is checked
+// as the same workspace elsewhere.
+test('the authoring check reviews a workspace under a node_modules path',t=>{
+  const temporary=fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()),'elnor-authoring-'));
+  t.after(()=>fs.rmSync(temporary,{recursive:true,force:true}));
+  const told=place=>{
+    const workspace=path.join(temporary,...place.split('/')),session=createAuthoringSession(workspace);
+    session.setup();
+    fs.writeFileSync(path.join(workspace,'package.json'),'{"private":true,"type":"module"}');
+    fs.writeFileSync(path.join(workspace,'kit.ts'),'export const wrong: number = "a";\n');
+    fs.writeFileSync(path.join(workspace,'App.eln'),'import {wrong} from "./kit.ts";\n\ncomponent App() {\n  ui {\n    p (String(wrong))\n  }\n}\n');
+    return session.check().diagnostics.map(d=>[d.code,path.relative(workspace,d.file),d.line]);
+  };
+  assert.deepEqual(told('plain/workspace'),[['TS2322','kit.ts',1]]);
+  assert.deepEqual(told('node_modules/host/workspace'),[['TS2322','kit.ts',1]]);
 });

@@ -1,0 +1,13 @@
+page book(isbn: Isbn) query(format: compact | full)
+
+import { catalog } from "./paths.js";
+
+component Book(branch: string, isbn: string, format: string) {
+  ui {
+    h1 "Book"
+    p branch
+    p isbn
+    p format
+    a href=(catalog(branch)) "Catalog"
+  }
+}

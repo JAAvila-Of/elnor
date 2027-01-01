@@ -134,3 +134,33 @@ test('async worker returns property snippets and recovers members after unsaved 
 test('editor recovery never makes a malformed project build replace its valid manifest',t=>{
  const dir=fixture(t),file=path.join(dir,'Pilot.eln'),out=path.join(dir,'build'),check=path.join(dir,'check'),valid=wrap('button disabled=(flags.busy) "Save" => flags = {busy:true}');fs.writeFileSync(file,valid);buildSurfaceProject(file,{outputDir:out,checkOutputDir:check});const manifest=fs.readFileSync(path.join(out,'manifest.json'),'utf8');const invalid=wrap('button disabled=(flags.');fs.writeFileSync(file,invalid);assert.ok(projectSurface(invalid,file).ir);assert.throws(()=>buildSurfaceProject(file,{outputDir:out,checkOutputDir:check}),e=>e.diagnostics?.some(d=>String(d.code).startsWith('ELN-')));assert.equal(fs.readFileSync(path.join(out,'manifest.json'),'utf8'),manifest);
 });
+// A button's grammar is `button <text expression> => <click expression>`, and
+// a DOM property is `name=(expression)`: the `=` of `=>` assigns nothing, so a
+// bare name before it is the label, whatever it is called.
+test('a bare name before => on a button is its label, not a DOM property',t=>{
+ const root=fixture(t),file=path.join(root,'Box.eln');
+ const source='component Box(label: string, text: string, disabled: boolean) {\n ui {\n section {\n button label => undefined\n button text => undefined\n button class=("primary") disabled => undefined\n }\n }\n}';
+ const buttons=parseSurface(source).ui[0].children;
+ assert.deepEqual(buttons.map(node=>[node.kind,node.label,node.classExpr]),[['button','label',undefined],['button','text',undefined],['button','disabled','"primary"']]);
+ assert.equal(source.slice(buttons[0].labelSpan.start,buttons[0].labelSpan.start+buttons[0].labelSpan.length),'label');
+ fs.writeFileSync(file,source);
+ assert.deepEqual(checkSurfaceProject(file,{outputDir:path.join(root,'check')}).diagnostics,[]);
+ const service=createSurfaceLanguageService({root});t.after(()=>service.dispose());
+ service.open(file,source);
+ assert.deepEqual(service.diagnostics(file),[]);
+ // A property still needs its parenthesized value.
+ assert.throws(()=>parseSurface(wrap('button disabled= flags.busy "Save" => undefined')),error=>error.code==='ELN-DOM-ATTRIBUTE');
+});
+// Nor is the `=` of `==` or `===`: a comparison that starts with a bare name
+// is a label or text expression.
+test('a label or text expression comparing a bare name is not a DOM property',t=>{
+ const root=fixture(t),file=path.join(root,'Box.eln');
+ const lines=['button busy === true ? "Wait" : "Save" => undefined','button busy == true ? "Wait" : "Save" => undefined',
+  'button class=("primary") busy === true ? "Wait" : "Save" => undefined','span busy === true ? "a" : "b"','p busy == false ? "a" : "b"'];
+ const source=`component Box(busy: boolean) {\n ui {\n section {\n${lines.map(line=>' '+line).join('\n')}\n }\n }\n}`;
+ const nodes=parseSurface(source).ui[0].children;
+ assert.deepEqual(nodes.map(node=>[node.kind,node.label??node.expr]),[['button','busy === true ? "Wait" : "Save"'],['button','busy == true ? "Wait" : "Save"'],
+  ['button','busy === true ? "Wait" : "Save"'],['text','busy === true ? "a" : "b"'],['text','busy == false ? "a" : "b"']]);
+ fs.writeFileSync(file,source);
+ assert.deepEqual(checkSurfaceProject(file,{outputDir:path.join(root,'check')}).diagnostics,[]);
+});

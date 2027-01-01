@@ -3,14 +3,15 @@ import {createSurfaceLanguageService} from './language-service.mjs';
 // One worker owns the synchronous engine. No source or plugin is evaluated.
 // beforeQuery is a deterministic barrier used by a separate test entrypoint.
 export async function startLanguageWorker({port, root, beforeQuery = () => {}}) {
-  let service = createSurfaceLanguageService({root});
+  const create = () => createSurfaceLanguageService({root, projectTypes: true});
+  let service = create();
   let epoch = 0, generation = 0;
   const jobs = new Map();
-  const methods = new Set(['diagnostics', 'definitions', 'completions', 'rename', 'format']);
+  const methods = new Set(['diagnostics', 'javascriptDiagnostics', 'projectRoots', 'surfaceRuns', 'classificationInputs', 'definitions', 'hover', 'completions', 'rename', 'format']);
   port.on('message', message => {
     try {
       if (message.type === 'reset') {
-        jobs.clear(); service.dispose(); service = createSurfaceLanguageService({root});
+        jobs.clear(); service.dispose(); service = create();
         for (const doc of message.documents) service.open(doc.file, doc.source);
         epoch = message.epoch; generation = message.generation;
         port.postMessage({type: 'replayed', epoch, generation});

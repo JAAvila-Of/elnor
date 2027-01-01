@@ -20,7 +20,7 @@ function fixture(t, action, expression = 'inspect()', ui) {
   t.after(() => service.dispose());
   service.open(file, source);
   return {root, file, source, ir, service,
-    cli:typecheckGraph(new Map([[file, ir]]), path.join(root, 'check')),
+    cli:typecheckGraph(new Map([[file, ir]])),
     editor:service.diagnostics(file)};
 }
 
@@ -116,7 +116,7 @@ test('renamed local shadows a prop and still executes independently', async t =>
   assert.equal(source, f.source.replace('const local', 'const label').replace('return local', 'return label'));
   assert.deepEqual(f.service.diagnostics(f.file), []);
   f.ir = parseSurface(source, f.file);
-  assert.deepEqual(typecheckGraph(new Map([[f.file,f.ir]]), path.join(f.root,'renamed')), []);
+  assert.deepEqual(typecheckGraph(new Map([[f.file,f.ir]])), []);
   const {root, dispose} = await mountFixture(f);
   assert.equal(root.textContent, 'InnerOuter'); dispose();
 });

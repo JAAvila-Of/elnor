@@ -1,0 +1,7 @@
+{
+  "name": "elnor-bun-verification",
+  "private": true,
+  "devDependencies": {
+    "bun": "1.4.5"
+  }
+}

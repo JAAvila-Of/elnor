@@ -322,8 +322,21 @@ function mountTaskRegion(target,plan,config={}){
    if(!next){if(expected.done)return;({next,order}=materializeRows(state.rows,matched));}
    for(const [key,row] of state.rows)if(!next.has(key))row.stop();
    if(region.disposed)return;
-   const stable=increasing?null:regionOrderedRows(order);let anchor=region.refs[spec.node];
-   for(let i=order.length-1;i>=0;i--){const row=order[i];if(row.index<0||(stable&&!stable.has(i))){const nodes=row.nodes;for(let j=nodes.length-1;j>=0;j--){if(region.disposed)return;anchor.parentNode.insertBefore(nodes[j],anchor);anchor=nodes[j];}}else anchor=row.nodes[0];}
+   let anchor=region.refs[spec.node];
+   const moves=increasing?null:regionOrderedRows(order,anchor.parentNode);
+   for(let i=order.length-1;i>=0;i--){
+    const row=order[i];
+    if(row.index<0||(moves&&!moves.stable.has(i))){
+     const nodes=row.nodes;
+     for(let j=nodes.length-1;j>=0;j--){
+      if(region.disposed)return;
+      const node=nodes[j];
+      if(node===moves?.focusedRoot)anchor.parentNode.moveBefore(node,anchor);
+      else anchor.parentNode.insertBefore(node,anchor);
+      anchor=node;
+     }
+    }else anchor=row.nodes[0];
+   }
    for(let i=0;i<order.length;i++)order[i].index=i;state.rows=next;state.staged.clear();
   }catch(error){try{resetList(index);}catch(cleanup){throw new AggregateError([error,cleanup],'List update and cleanup failed',{cause:error});}throw error;}
  }

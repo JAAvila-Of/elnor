@@ -289,6 +289,7 @@ or supply preview fixtures for a new entry automatically.
 | Import use | Status and current boundary | Evidence |
 |---|---|---|
 | Surface component | Baseline: one default import such as `import Badge from "./Badge.eln";`, used as a component tag | [import tests](../../tests/import-parity.test.mjs) |
+| Surface component by name | A component imported by name through a TypeScript or JavaScript index (`export {default as Badge} from "./Badge.eln"` in `ui/index.ts`; `import {Badge as Tag, formatDate} from "./ui/index.ts"` in a `.eln`), with an alias, `export *` chains and values from the same index. See [component imports](../mvp/COMPONENT-IMPORTS-DESIGN.md) | [import tests](../../tests/component-imports.test.mjs), the `component-imports` browser flows |
 | Type-only declarations | Baseline corpus resolves ordinary TS types at original source locations and erases type-only runtime edges | [import tests](../../tests/import-parity.test.mjs) |
 | Executable ordinary ESM | Experimental: relative `.mjs`, `.js`, `.mts`, `.ts` static dependencies, including transitive edges; `.js`/`.ts` need ESM package context | [local ESM tests](../../tests/local-esm.test.mjs) |
 | Surface identity | Baseline corpus distinguishes same-named sources and maps source files to separate outputs/contracts | [identity tests](../../tests/surface-identity.test.mjs) |
@@ -309,7 +310,8 @@ JavaScript-buffer editing promise follows from this table.
 | Two-way input bound to a prop/calc | Explicit state-binding rejection; only state identifiers qualify |
 | More than one event payload parameter | Explicit event arity rejection |
 | Multiple components or UI blocks in one source | Current strict parser rejects the tested/recognized trailing or repeated declarations; auxiliary declarations from v0.3 are not implemented |
-| Non-default Surface import, rendering a type-only import, or calling a component import as an ordinary function | Explicit `ELN-IMPORT-FORM`, `ELN-IMPORT-TYPE` or `ELN-IMPORT-USAGE` in the tested forms |
+| Non-default import straight from a `.eln` file, rendering a type-only import, or calling a component import as an ordinary function | Explicit `ELN-IMPORT-FORM`, `ELN-IMPORT-TYPE` or `ELN-IMPORT-USAGE` in the tested forms; a component imported by name goes through an index |
+| A tag whose name does not resolve to a component (a value, a type, a namespace, a name that does not resolve), or a component referenced in a `.ts`/`.js` module outside a re-export | `ELN-COMPONENT-IMPORT`, `ELN-COMPONENT-USE`; a use the static check cannot see throws `ELN-COMPONENT-USE` at runtime from the marker an emitted index exports in the component's place; a name two `export *` declarations supply is TypeScript's `TS2308` in the index |
 | Executable bare package/URL/unsupported extension, missing implementation, CommonJS, dynamic import or `import.meta` | Explicit module-planner diagnostics; see [module boundaries](../spikes/004/LOCAL-ESM.md) |
 | Rename reaching an ordinary TypeScript declaration | Explicit operation refusal; no cross-language edit is returned |
 | Rename from incomplete, stale, conflicting or unversioned state | Explicit operation refusal in the tested engine/client/adapter flows |

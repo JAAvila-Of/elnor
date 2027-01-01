@@ -25,25 +25,34 @@ export function hotContract(components, lists = [], handlers = []) {
 const reasons = {
   'first-build': 'The preview opened with the first valid build.',
   'unknown-build': 'The previous build is unavailable in this development session.',
+  policy: 'The origins declared in elnor.json changed, so the page needs its new security policy.',
   dependency: 'A local module dependency changed.',
   unsupported: 'This version is outside the experimental replacement subset.',
   'previous-unsupported': 'The previous version used regular live reload.',
   props: 'The preview props changed.',
+  stylesheets: 'A view replacement cannot move the page\'s own stylesheets.',
   state: 'A state declaration or initializer changed.',
   lists: 'A list binding, key or child placement changed.',
   events: 'A component event or its handler changed.',
   logic: 'A calculation or action changed.',
-  components: 'A component entry, import or prop declaration changed.',
+  components: 'A component entry, import, re-export or prop declaration changed.',
 };
 
 export function hotReloadReason(previous, next, mountedProps, nextProps, firstBuild) {
   if (!previous) return firstBuild ? 'first-build' : 'unknown-build';
+  // A replaced module would keep running under the open page's previous policy.
+  if (previous.policy !== next.policy) return 'policy';
   if (previous.moduleRevision !== next.moduleRevision) return 'dependency';
   if (!next.contract) return 'unsupported';
   if (!previous.contract) return 'previous-unsupported';
   const changed = Object.keys(next.contract).find(name => next.contract[name] !== previous.contract[name]);
   if (changed) return changed;
   if (mountedProps !== nextProps) return 'props';
+  // A replacement swaps modules only. It would leave the page's own
+  // stylesheet links on the previous build, which the preview may later
+  // forget, so a page that links any reloads instead. A page in the subset
+  // can link one: a read-only helper's module may import a stylesheet.
+  if (previous.ownStylesheets || next.ownStylesheets) return 'stylesheets';
 }
 
 export function hotReloadNotice(build, reason) {

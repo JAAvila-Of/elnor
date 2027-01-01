@@ -1,11 +1,11 @@
-import type { Task, TaskInput, TaskFilter } from "./types.js";
+import type { Task, TaskInput, TaskFilter, TaskNavigation, TaskLink } from "./types.js";
 import { filterTasks, nextTaskNumber, taskSummary } from "./model.js";
 import WorkPanel from "./WorkPanel.eln";
 import TaskList from "./TaskList.eln";
 import TaskComposer from "./TaskComposer.eln";
 import TaskDetails from "./TaskDetails.eln";
 
-component TaskDesk(initialTasks: Task[]) {
+component TaskDesk(initialTasks: Task[], navigation?: TaskNavigation, destination?: TaskLink) {
   state tasks: Task[] = [...initialTasks];
   state nextNumber = nextTaskNumber(initialTasks);
   state query = "";
@@ -15,12 +15,33 @@ component TaskDesk(initialTasks: Task[]) {
   state switching = false;
   state pendingId: string | null = null;
   state notice = "Ready. Changes stay in this browser session.";
+  state stop = navigation?.observe(showTask, confirmSwitch);
   calc visible = filterTasks(tasks, query, filter);
+  calc links = destination ? new Map(initialTasks.map(task => [task.id, destination(task.id)])) : undefined;
   calc selection = tasks.filter(task => task.id === selectedId);
   calc summary = taskSummary(tasks);
 
+  on dispose() => disconnect()
+
+  action disconnect() {
+    stop?.();
+  }
+
+  action showTask(id: string | null, message: string) {
+    selectedId = id;
+    notice = message;
+  }
+
+  action confirmSwitch() {
+    switching = true;
+  }
+
   action choose(id: string) {
     if (id === selectedId) return;
+    if (navigation) {
+      navigation.local(id);
+      return;
+    }
     if (editorOpen) {
       pendingId = id;
       switching = true;
@@ -30,18 +51,21 @@ component TaskDesk(initialTasks: Task[]) {
   }
 
   action discardAndSwitch() {
-    selectedId = pendingId;
+    if (navigation) navigation.decide(true);
+    else selectedId = pendingId;
     pendingId = null;
     switching = false;
     editorOpen = false;
   }
 
   action keepEditing() {
+    navigation?.decide(false);
     switching = false;
     pendingId = null;
   }
 
   action editMode(active: boolean) {
+    navigation?.editing(active);
     editorOpen = active;
     if (!active) {
       switching = false;
@@ -69,7 +93,9 @@ component TaskDesk(initialTasks: Task[]) {
     query = "";
     filter = "all";
     notice = `Created ${task.id}.`;
-    if (editorOpen) {
+    if (navigation) {
+      navigation.local(task.id);
+    } else if (editorOpen) {
       pendingId = task.id;
       switching = true;
     } else {
@@ -83,6 +109,7 @@ component TaskDesk(initialTasks: Task[]) {
   }
 
   action remove(id: string) {
+    navigation?.remove(id);
     tasks = tasks.filter(task => task.id !== id);
     selectedId = null;
     editorOpen = false;
@@ -113,7 +140,7 @@ component TaskDesk(initialTasks: Task[]) {
             button aria-pressed=(filter === "done") "Completed" => setFilter("done")
             button disabled=(query === "" && filter === "all") "Clear filters" => clearSearch()
           }
-          TaskList tasks=visible selectedId=selectedId {
+          TaskList tasks=visible selectedId=selectedId links=links {
             on selected(id) => choose(id)
           }
         }

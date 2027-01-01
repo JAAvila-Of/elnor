@@ -1,6 +1,7 @@
 :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #20322d; background: #f3f5f0; }
 * { box-sizing: border-box; }
 body { margin: 0; }
+.desk-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; border: 1px solid #b4c2b8; border-radius: 5px; padding: .55rem .8rem; background: #fff; color: #20322d; }
 button:hover { background: #e9f0e9; border-color: #567662; }
@@ -22,6 +23,8 @@ small { color: #53665b; }
 .task-list { list-style: none; margin: 1rem 0; padding: 0; border-top: 1px solid #bdc9bd; }
 .task-row { padding: 1rem 0; border-bottom: 1px solid #bdc9bd; }
 .task-row > button { display: block; text-align: left; width: 100%; padding: .7rem; background: #fff; }
+.task-row > a { display: block; padding: .7rem; color: #20593a; overflow-wrap: anywhere; }
+.task-row > a:focus-visible { outline: 3px solid #447e61; outline-offset: 3px; }
 .task-row > small { display: block; margin-top: .5rem; }
 .task-row > strong { display: block; font-size: .8rem; margin-top: .35rem; color: #295c40; }
 .detail-column > section, .task-details { margin-bottom: 1.75rem; }

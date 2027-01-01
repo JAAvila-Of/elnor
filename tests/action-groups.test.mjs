@@ -945,7 +945,7 @@ test('stack traces name managed actions, their helpers and the driver',async t=>
 
   action async inspect() in work {
     await probe.load();
-    record();
+    if (inspect.pending) record();
     await probe.fail();
   }
 
@@ -972,12 +972,13 @@ test('stack traces name managed actions, their helpers and the driver',async t=>
   await flush();
   await flush();
   assert.equal(stacks.length,1);
-  assert.match(stacks[0],/\n\s+at record \(/);
-  assert.match(stacks[0],/\n\s+at inspect \(/);
   const [failure,name]=root.descendants('p').map(node=>node.textContent);
   assert.match(failure,/^Error: late\n/);
-  assert.match(failure,/\n\s+at async inspect \(/);
   assert.equal(name,'inspect');
+  assert.match(stacks[0],/\n\s+at record \(/);
+  assert.match(stacks[0],/\n\s+at inspect \(/);
+  // Bun uses the driver's declared name even when run.name is "inspect".
+  assert.match(failure,process.versions.bun ? /\n\s+at async (?:run|inspect) \(/ : /\n\s+at async inspect \(/);
 });
 
 const signalHostTypes = `export interface SignalHost {

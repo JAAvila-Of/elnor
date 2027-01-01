@@ -30,7 +30,7 @@ test('textarea checks both readable and writable string types and maps exact edi
   const source=base.replace('state draft = "first\\nsecond";',declaration).replace('draft = "reset\\nvalue";','');
   service.open(file,source);const binding=source.lastIndexOf('<-> draft')+4;
   const errors=service.diagnostics(file);assert.ok(errors.some(d=>d.start===binding&&source.slice(d.start,d.start+d.length)==='draft'),JSON.stringify(errors));
-  assert.ok(typecheckGraph(new Map([[file,parseSurface(source,file)]]),path.join(dir,'check')).some(d=>d.line===7));
+  assert.ok(typecheckGraph(new Map([[file,parseSurface(source,file)]])).some(d=>d.line===7));
  }
 });
 test('textarea binding supports native projection definitions and applied state rename without duplicate edits',t=>{

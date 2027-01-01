@@ -7,3 +7,6 @@ __pycache__/
 .playwright-cli/
 /.env
 /.env.*
+editors/vscode/typescript-plugin/index.cjs
+editors/vscode/typescript-plugin/*.d.mts
+editors/vscode/typescript-plugin/*.d.cts

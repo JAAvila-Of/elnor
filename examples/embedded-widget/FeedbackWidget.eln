@@ -1,3 +1,5 @@
+import "./widget.css";
+
 component FeedbackWidget(question: string) {
   event answered(helpful: boolean)
   state answer: boolean | null = null;

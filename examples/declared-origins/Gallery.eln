@@ -1,0 +1,13 @@
+component Gallery() {
+  ui {
+    section .gallery {
+      h1 "Declared origins"
+      div .declared {
+        p "Loaded from a declared image host"
+      }
+      div .undeclared {
+        p "Blocked: this host is not declared"
+      }
+    }
+  }
+}

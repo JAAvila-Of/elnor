@@ -41,6 +41,23 @@ test('a timeout retires the invocation, aborts its signal and reports a TimeoutE
   assert.equal(load.status, 'error');
 });
 
+test('a latest retry started by the timeout abort listener keeps its slot', async t => {
+  const {group, load, gates, signals, tick} = timed(t, 'latest', {timeout: 100});
+  const first = load('first');
+  let retry;
+  signals.get('first').addEventListener('abort', () => { retry = load('retry'); });
+  tick(100);
+  assert.equal(signals.get('first').reason.name, 'TimeoutError');
+  assert.equal(group.pending, true);
+  assert.equal(signals.get('retry').aborted, false);
+  gates.get('first').resolve('late');
+  assert.equal(await first, undefined);
+  assert.equal(load.status, 'pending');
+  gates.get('retry').resolve('ok');
+  assert.equal(await retry, 'ok');
+  assert.equal(load.status, 'success');
+});
+
 test('a timed out single-flight invocation frees the group before it unwinds', async t => {
   const {load, started, gates, tick} = timed(t, 'single-flight', {timeout: 50});
   load('a');

@@ -1,7 +1,7 @@
 import {actionFunctionPrefix, guardedBodyOffset} from './action-guards.mjs';
-import {getTs} from './typescript.mjs';
+import {lazyTs} from './typescript.mjs';
 
-const ts = getTs();
+const ts = lazyTs;
 
 // A durable group names its journal with a double-quoted string, because the
 // name is persisted with every intent and must survive renames of the file.

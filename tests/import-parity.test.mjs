@@ -27,7 +27,7 @@ function fixture(t,header,params,expression,modules,actions = '') {
   const service = createSurfaceLanguageService({root}); t.after(()=>service.dispose()); service.open(file,source);
   const ir = graph.get(file);
   return {root,file,source,ir,graph,service,
-    cli:typecheckGraph(graph,path.join(root,'unrelated','check')),
+    cli:typecheckGraph(graph),
     editor:service.diagnostics(file)};
 }
 
@@ -134,7 +134,7 @@ test('shared runtime import ranges remain exact after Unicode in an earlier path
   const f = fixture(t,'import type Model from "../models/café😀.mjs";\r\nimport {make} from "../helpers/helper.mjs";','model: Model','span make(model.label)',{
     'models/café😀.mts':modelModule,'helpers/helper.mts':'import value from "some-package";\nexport const make = value;',
   });
-  const cli = f.cli.find(d=>d.code==='ELN-MODULE-PATH'), editor = f.editor.find(d=>d.code==='ELN-MODULE-PATH');
+  const cli = f.cli.find(d=>d.code==='ELN-PACKAGE-RESOLVE'), editor = f.editor.find(d=>d.code==='ELN-PACKAGE-RESOLVE');
   assert.ok(cli); assert.ok(editor); assert.equal(cli.start,editor.start);
   assert.equal(editor.start,f.source.indexOf('../helpers/helper.mjs'));
   assert.equal(f.source.slice(editor.start,editor.start+editor.length),'../helpers/helper.mjs');

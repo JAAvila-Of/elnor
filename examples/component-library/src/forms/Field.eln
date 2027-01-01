@@ -1,0 +1,13 @@
+import {nanoid} from "nanoid";
+
+component Field(label: string, hint?: string) {
+  event saved(entry: {label: string; receipt: string})
+
+  ui {
+    section .kit-field {
+      h2 label
+      p hint
+      button "Save" => emit.saved({label, receipt: nanoid(8)})
+    }
+  }
+}

@@ -63,7 +63,7 @@ test('disabled rejects duplicates, unsupported hosts and malformed values at the
  }
 });
 test('disabled boolean diagnostics, member completion and state rename map to their original expressions',t=>{
- const dir=fixture(t),file=path.join(dir,'Controls.eln'),service=createSurfaceLanguageService({root:dir});t.after(()=>service.dispose());const bad=source.replaceAll('disabled=(locked)','disabled=(42)');service.open(file,bad);const errors=service.diagnostics(file).filter(d=>d.code==='TS2345');assert.equal(errors.length,3);for(const e of errors)assert.equal(bad.slice(e.start,e.start+e.length),'42');assert.equal(typecheckGraph(new Map([[file,parseSurface(bad,file)]]),path.join(dir,'check')).filter(d=>d.code==='TS2345').length,3);
+ const dir=fixture(t),file=path.join(dir,'Controls.eln'),service=createSurfaceLanguageService({root:dir});t.after(()=>service.dispose());const bad=source.replaceAll('disabled=(locked)','disabled=(42)');service.open(file,bad);const errors=service.diagnostics(file).filter(d=>d.code==='TS2345');assert.equal(errors.length,3);for(const e of errors)assert.equal(bad.slice(e.start,e.start+e.length),'42');assert.equal(typecheckGraph(new Map([[file,parseSurface(bad,file)]])).filter(d=>d.code==='TS2345').length,3);
  const named=source.replace('state locked = false;','state flags = {busy:false};').replaceAll('locked','flags.busy');service.open(file,named);assert.deepEqual(service.diagnostics(file),[]);const position=named.indexOf('flags.busy)')+'flags.'.length;assert.ok(service.completions(file,position).some(c=>c.name==='busy'));
  const plan=service.rename(file,named.indexOf('flags ='),'status');service.applyRename(plan);assert.match(service.text(file),/disabled=\(status.busy\)/);assert.deepEqual(service.diagnostics(file),[]);
 });

@@ -26,7 +26,10 @@ authoring and emitter behavior remains unchanged when no callback is supplied.
 
 The development controller retains local source/declaration candidates and
 `package.json` paths plus directory probes. It filters generated output, checker
-scratch, `node_modules` and `.git`. Existing file contents are hashed; missing
+scratch, `node_modules` (except a component library's files and every path
+the library classification read or looked for: manifests, resolution
+candidates, the runtime file an ordinary import runs at, and the files its
+walk for Surface files read) and `.git`. Existing file contents are hashed; missing
 files and directory/type presence have distinct states. Directory probes are
 checked for existence/type, never recursively scanned or hashed by their listing.
 If a missing directory appears, a new build can observe the newly available file
@@ -45,13 +48,16 @@ detects edits made around publication instead of silently accepting them.
 ## Boundaries
 
 The original two-stable-snapshot/serial-build behavior and last-valid-manifest
-retention remain in force. Observed paths must not traverse symlinks/junctions.
+retention remain in force. Observed paths must not traverse symlinks/junctions,
+except links above the project (ancestors of the watch directory, such as
+macOS's `/var`) and those a package manager makes inside `node_modules`.
 A newly linked tracked file pauses polling with a scan error; restoring a plain
 file allows recovery. Observation callbacks perform no source writes or module
 execution. These checks are not a hostile filesystem race defense.
 
 This is bounded dependency-aware polling, not complete workspace freshness.
-Unobserved paths, package installs under `node_modules`, arbitrary directory
+Unobserved paths, package installs under `node_modules` (other than a library's
+files and the paths the classification reads), arbitrary directory
 contents, tsconfig/extends/plugins, unsaved buffers and dynamic imports are not
 covered. The existing fixed TS and bounded local ESM contracts still apply.
 Outside the recursive source scope, an unrelated neighboring source is not read

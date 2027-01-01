@@ -160,7 +160,7 @@ async function generatedFixture(t,source,dependencies = {}) {
   for (const [name,text] of Object.entries({Main:source,...dependencies})) {
     const file = path.join(root,name+'.eln'); graph.set(file,parseSurface(text,file));
   }
-  assert.deepEqual(typecheckGraph(graph,path.join(root,'check')),[]);
+  assert.deepEqual(typecheckGraph(graph),[]);
   fs.copyFileSync('src/runtime.mjs',path.join(root,'runtime.mjs'));
   for (const ir of graph.values()) fs.writeFileSync(path.join(root,ir.name+'.mjs'),generate(ir));
   const {mount} = await import(pathToFileURL(path.join(root,'Main.mjs')).href);

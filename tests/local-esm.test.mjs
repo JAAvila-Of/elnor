@@ -1,3 +1,4 @@
+import {skipForEnvironment} from './runtime.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,6 +11,8 @@ import {typecheckGraph} from '../src/checker.mjs';
 import {createSurfaceLanguageService} from '../src/language-service.mjs';
 import {setupDOM,FakeNode} from './fake-dom.mjs';
 import {createServer} from '../src/server.mjs';
+import {getTs} from '../src/typescript.mjs';
+import {isDeclarationFileName,declarationFileName} from '../src/module-plan.mjs';
 
 function fixture(t,header,expression,modules,extra = '') {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'elnor-esm-'));
@@ -28,7 +31,7 @@ function fixture(t,header,expression,modules,extra = '') {
   const service=createSurfaceLanguageService({root});t.after(()=>service.dispose());service.open(file,source);
   const out=path.join(root,'relocated','program','output');
   return {root,file,source,graph,service,out,
-    cli:typecheckGraph(graph,path.join(root,'check')),editor:service.diagnostics(file)};
+    cli:typecheckGraph(graph),editor:service.diagnostics(file)};
 }
 function emit(f){
   assert.deepEqual(f.cli,[]);assert.deepEqual(f.editor,[]);
@@ -103,9 +106,12 @@ test('checking and emitting never execute user modules; imports preserve singlet
   assert.equal(fs.readdirSync(path.join(f.out,'.elnor-modules')).length,3);
 });
 
-for(const [name,moduleSource,code] of [
-  ['package edge','import value from "some-package";\nexport default value;','ELN-MODULE-PATH'],
+for(const [name,moduleSource,code,message] of [
+  ['package edge','import value from "some-package";\nexport default value;','ELN-PACKAGE-RESOLVE'],
   ['dynamic import','export default function format() {return import("./other.mjs");}','ELN-MODULE-DYNAMIC'],
+  // A deferred import loads its module as import() does: it is a dynamic
+  // import, and nothing in it is import.meta.
+  ['deferred dynamic import','export default function format() {return import.defer("./other.mjs");}','ELN-MODULE-DYNAMIC',/^Deferred dynamic import \(import\.defer\(\)\) is outside/],
   ['CommonJS','export default function format() {return require("fs");}','ELN-MODULE-CJS'],
   ['import meta assets','export default import.meta.url;','ELN-MODULE-META'],
   ['missing local dependency','export {default} from "./missing.mjs";','ELN-MODULE-RESOLVE'],
@@ -113,7 +119,8 @@ for(const [name,moduleSource,code] of [
   test(`unsupported transitive module behavior is explicit: ${name}`,t=>{
     const f=fixture(t,'import format from "../lib/format.mjs";','format',{'lib/format.mts':moduleSource});
     const cli=f.cli.find(d=>d.code===code),editor=f.editor.find(d=>d.code===code);
-    assert.ok(cli);assert.ok(editor);assert.equal(cli.message,editor.message);
+    assert.ok(cli,JSON.stringify(f.cli));assert.ok(editor);assert.equal(cli.message,editor.message);
+    if(message){assert.match(cli.message,message);assert.ok(!f.cli.some(d=>d.code==='ELN-MODULE-META'),JSON.stringify(f.cli));}
     assert.equal(f.source.slice(editor.start,editor.start+editor.length),'../lib/format.mjs');
     fs.mkdirSync(f.out,{recursive:true});fs.writeFileSync(path.join(f.out,'keep.txt'),'Keep');
     assert.throws(()=>compiler.emitGraph(f.graph,f.out),new RegExp(code));
@@ -126,7 +133,7 @@ test('unsaved external module changes update packaging diagnostics without execu
   assert.deepEqual(f.cli,[]);assert.deepEqual(f.editor,[]);
   const file=path.join(f.root,'lib/format.mts');
   f.service.open(file,'import value from "some-package";\nexport default function format() {return value;}');
-  assert.ok(f.service.diagnostics(f.file).some(d=>d.code==='ELN-MODULE-PATH'));
+  assert.ok(f.service.diagnostics(f.file).some(d=>d.code==='ELN-PACKAGE-RESOLVE'));
   f.service.open(file,'export default function format() {return "Ready";}');assert.deepEqual(f.service.diagnostics(f.file),[]);
 });
 
@@ -157,12 +164,14 @@ test('a declaration without an executable implementation is rejected before writ
   assert.throws(()=>compiler.emitGraph(f.graph,f.out),/ELN-MODULE-RESOLVE/);assert.ok(!fs.existsSync(f.out));
 });
 
-for(const [expression,code] of [['import("../lib/format.mjs")','ELN-MODULE-DYNAMIC'],['import.meta.url','ELN-MODULE-META']]){
+for(const [expression,code,message] of [['import("../lib/format.mjs")','ELN-MODULE-DYNAMIC'],['import.meta.url','ELN-MODULE-META'],
+  ['import.defer("../lib/format.mjs")','ELN-MODULE-DYNAMIC',/^Deferred dynamic import \(import\.defer\(\)\) is outside/]]){
   test(`component expressions retain explicit unsupported ESM boundaries: ${expression}`,t=>{
     const f=fixture(t,'','inspect()',{'lib/format.mts':'export default "Ready";'},`action inspect() {return ${expression};}`);
-    assert.ok(f.cli.some(d=>d.code===code));
+    assert.ok(f.cli.some(d=>d.code===code),JSON.stringify(f.cli));
     const error=f.editor.find(d=>d.code===code);assert.ok(error);
     assert.equal(f.source.slice(error.start,error.start+error.length),code==='ELN-MODULE-META'?'import.meta':expression);
+    if(message){assert.match(error.message,message);assert.ok(!f.editor.some(d=>d.code==='ELN-MODULE-META'),JSON.stringify(f.editor));}
     assert.throws(()=>compiler.emitGraph(f.graph,f.out),new RegExp(code));assert.ok(!fs.existsSync(f.out));
   });
 }
@@ -193,7 +202,7 @@ test('components sharing an ordinary dependency emit one module identity',async 
   });
   const source=f.source.replace('span format()','Child\r\n    span format()');f.graph.set(f.file,parseSurface(source,f.file));f.service.open(f.file,source);
   const child=path.join(f.root,'components/Child.eln');f.graph.set(child,parseSurface(fs.readFileSync(child,'utf8'),child));
-  assert.deepEqual(typecheckGraph(f.graph,path.join(f.root,'check-composition')),[]);assert.deepEqual(f.service.diagnostics(f.file),[]);
+  assert.deepEqual(typecheckGraph(f.graph),[]);assert.deepEqual(f.service.diagnostics(f.file),[]);
   compiler.emitGraph(f.graph,f.out);await execute(f,'ReadyReady');
   assert.equal(fs.readdirSync(path.join(f.out,'.elnor-modules')).length,1);
 });
@@ -233,4 +242,32 @@ test('preview transport serves relocated ESM assets with JavaScript MIME and exi
     assert.match(response.headers.get('content-security-policy'),/script-src 'self'/);
     assert.equal(await response.text(),fs.readFileSync(path.join(f.out,name),'utf8'));
   }
+});
+
+// TypeScript's own test for a declaration file name is internal, so a release
+// may drop it. Packaging uses it when the TypeScript in use has it, and its
+// own copy of the rule otherwise; the two agree on every kind of name.
+test('the declaration file name rule agrees with TypeScript',t=>{
+  const ts=getTs();
+  if(typeof ts.isDeclarationFileName!=='function'){skipForEnvironment(t,import.meta.url,`TypeScript ${ts.version} has no isDeclarationFileName to compare with`);return;}
+  const fileUrl=pathname=>new URL(pathname,'file:/').href;
+  const names=['x.d.ts','x.d.mts','x.d.cts','x.ts','x.mts','x.cts','x.tsx','x.d.tsx','x.js','x.d.js','x.d.mjs',
+    'x.d.css.ts','x.d.a.b.ts','./ui/kinds.d.a.b.ts','x.d.foo.mts','x.d.foo.cts','x.d.json.ts','a.d..ts','x.d.ts.map','x.d.',
+    'x.D.TS','x.d.TS','x.D.ts','X.d.Mts','.d.ts','.d.mts','d.ts','.ts','ts','','/','a/.d.ts','x.d.ts/','x.d.ts\\','x.d.ts//','x.d.mts/',
+    'dir.d.x/file.ts','dir.d/x.ts','C:\\a.d.b\\x.ts','C:\\a\\x.d.ts','C:\\a.d.b\\x.d.ts\\','C:/a/x.d.css.ts','c:x.d.ts','/a.d.b/x.ts','//server/share.d.x/x.ts',
+    fileUrl('/a.d.b/x.ts'),fileUrl('/a/x.d.y.ts'),'../x.d.mts','x.d.d.ts','x.dd.ts','x.d-ts','xd.ts',
+    // Names that are all root, so have no base name: a UNC server, a URL
+    // authority, a drive.
+    '//a.d.b.ts','\\\\a.d.b.ts','http://a.d.b.ts','https://h.d.x.ts','file://a.d.b.ts','//a.d.b.ts/','\\\\a.d.b.ts\\','http://a.d.b.ts/',
+    '//srv/a.d.b.ts','\\\\srv\\a.d.b.ts','http://h/a.d.b.ts','file://localhost/c:/a.d.b.ts',fileUrl('/c%3a/a.d.b.ts'),fileUrl('/c:'),fileUrl('/c:a.d.b.ts'),
+    '/a.d.b.ts','\\a.d.b.ts','c:a.d.b.ts','c:\\a.d.b.ts','/\\a.d.b.ts','\\/a.d.b.ts','x://a.d.b.ts','a.d.b.ts//'];
+  for(const name of names)assert.equal(declarationFileName(name),ts.isDeclarationFileName(name),JSON.stringify(name));
+  // The rule packaging applies is TypeScript's own while it has one, and the
+  // copy without it.
+  let asked=0;
+  const counted=Object.create(ts,{isDeclarationFileName:{value:name=>{asked++;return ts.isDeclarationFileName(name);}}});
+  for(const name of names)assert.equal(isDeclarationFileName(name,counted),ts.isDeclarationFileName(name),JSON.stringify(name));
+  assert.equal(asked,names.length);
+  const without=Object.create(ts,{isDeclarationFileName:{value:undefined}});
+  for(const name of names)assert.equal(isDeclarationFileName(name,without),ts.isDeclarationFileName(name),JSON.stringify(name));
 });

@@ -245,7 +245,7 @@ function plan(source,ir,size,eol){
   for(const action of ir.actions)opaque.push(action.paramsSpan,action.bodySpan);
   if(ir.disposal)opaque.push(ir.disposal.exprSpan);
   function ui(nodes){for(const node of nodes){
-    for(const name of ['exprSpan','labelSpan','collectionSpan','keySpan','classSpan','disabledSpan','ariaPressedSpan','ariaCurrentSpan','errorSpan','focusInvalidSpan','onInputSpan'])if(node[name])opaque.push(node[name]);
+    for(const name of ['exprSpan','labelSpan','collectionSpan','keySpan','hrefSpan','classSpan','disabledSpan','ariaPressedSpan','ariaCurrentSpan','errorSpan','focusInvalidSpan','onInputSpan'])if(node[name])opaque.push(node[name]);
     for(const prop of node.props??[])opaque.push(prop.exprSpan);
     if(node.children)ui(node.children);
   }}

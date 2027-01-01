@@ -25,7 +25,7 @@ function mutatedGraph(name,transform){
   graph.set(file,parseSurface(transform(fs.readFileSync(file,'utf8')),file));
   return graph;
 }
-function errorsFor(graph){return typecheckGraph(graph,path.resolve('.elnor','test-check'));}
+function errorsFor(graph){return typecheckGraph(graph);}
 
 // The parser + checker run across all source components, not JS-only stand-ins.
 test('01: parses cross-file props, events, and slots',()=>{

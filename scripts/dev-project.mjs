@@ -24,6 +24,11 @@ export function main(args=process.argv.slice(2), {runDirectory, command='npm run
     hot:options['--experimental-hot'],
     onStatus(status){
       console.log(status.message);
+      if (status.state === 'ready') {
+        for (const warning of status.lastBuild.warnings) {
+          if (warning.code === 'ELN-PROJECT-ROOT') console.warn(warning.code, warning.message);
+        }
+      }
       console.log(`Observed local dependency paths: ${status.dependencies.length}. Source scope: ${status.watchDir}`);
       if(status.previewInputs.state==='error')console.error(terminalText(status.previewInputs.message));
       else console.log(terminalText(status.previewInputs.message));

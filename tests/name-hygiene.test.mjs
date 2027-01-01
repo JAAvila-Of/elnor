@@ -24,7 +24,7 @@ function fixture(t, declarations, ui, child) {
   const service = createSurfaceLanguageService({root});
   t.after(() => service.dispose());
   service.open(file,source);
-  assert.deepEqual(typecheckGraph(graph,path.join(root,'check')), []);
+  assert.deepEqual(typecheckGraph(graph), []);
   for (const name of graph.keys()) assert.deepEqual(service.diagnostics(name), []);
   return {root, file, source, graph, service};
 }
@@ -101,7 +101,7 @@ test('rename into a generated helper name preserves execution', async t => {
   const source = f.service.text(f.file);
   assert.deepEqual(f.service.diagnostics(f.file),[]);
   f.graph.set(f.file,parseSurface(source,f.file));
-  assert.deepEqual(typecheckGraph(f.graph,path.join(f.root,'renamed')),[]);
+  assert.deepEqual(typecheckGraph(f.graph),[]);
   const {root,dispose} = await mountFixture(f);
   assert.equal(root.textContent,'LocalOuter'); dispose();
 });

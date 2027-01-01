@@ -7,6 +7,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {formatSourceDiagnostics} from '../../scripts/authoring-diagnostics.mjs';
 import {buildSurfaceProject} from '../../src/project-build.mjs';
+import {createContentSecurityPolicy} from '../../src/content-security-policy.mjs';
 import {createProjectPreview} from '../../src/project-preview.mjs';
 
 export const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -60,8 +61,7 @@ export async function serveProject(entry, {props = {}, cssFile} = {}) {
   };
 }
 
-export const hostCsp = ({connect = "'none'"} = {}) => "default-src 'none'; script-src 'self'; style-src 'self'; "
-  + `connect-src ${connect}; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+export const hostCsp = ({connectSelf = false} = {}) => createContentSecurityPolicy({connectSelf});
 const siteTypes = {'.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json'};
 
@@ -113,14 +113,23 @@ function reportViolations() {
   });
 }
 
-async function watchContext(context, origin) {
+async function watchContext(context, origin, allowedOrigins = []) {
   const observed = {pageErrors: [], foreignRequests: [], violations: []};
   await context.exposeBinding('__elnorReportViolation', (_source, violation) => observed.violations.push(violation));
   await context.addInitScript(reportViolations);
   context.on('page', page => page.on('pageerror', error => observed.pageErrors.push(error.message)));
   context.on('request', request => {
     const url = request.url();
-    if (!url.startsWith(origin + '/') && !url.startsWith('data:')) observed.foreignRequests.push(url);
+    const allowed = [origin, ...allowedOrigins].some(base => url.startsWith(base + '/'));
+    if (!allowed && !url.startsWith('data:')) observed.foreignRequests.push(url);
+  });
+  // A request the policy blocked never left the browser. Its violation is
+  // still reported, and a flow must take it on purpose.
+  context.on('requestfailed', request => {
+    // Playwright reports 'csp'; Chromium's own net error name is accepted too.
+    if (!['csp', 'net::ERR_BLOCKED_BY_CSP'].includes(request.failure()?.errorText)) return;
+    const index = observed.foreignRequests.indexOf(request.url());
+    if (index >= 0) observed.foreignRequests.splice(index, 1);
   });
   return observed;
 }
@@ -143,18 +152,26 @@ export async function runApplication(application, browser, {flowTimeout = 60000}
     app = await application.start();
     context = await browser.newContext({viewport: {width: 1280, height: 900}, reducedMotion: 'reduce'});
     context.setDefaultTimeout(10000);
-    const observed = await watchContext(context, new URL(app.url).origin);
+    // An application may name other origins it loads from on purpose, such as
+    // the image hosts a project declares in elnor.json.
+    const observed = await watchContext(context, new URL(app.url).origin, app.allowedOrigins);
     // Lets a flow that provokes violations on purpose take them, after the
     // browser has delivered the pending reports.
     const takeViolations = async () => {
       await page.waitForTimeout(100);
       return observed.violations.splice(0);
     };
+    // The same for page errors a flow provokes on purpose, such as a guard
+    // module that throws.
+    const takePageErrors = async () => {
+      await page.waitForTimeout(100);
+      return observed.pageErrors.splice(0);
+    };
     const page = await context.newPage();
     for (const flow of application.flows) {
       const flowStarted = Date.now();
       try {
-        const detail = await withTimeout(flow.run({page, context, app, takeViolations}), flowTimeout, flow.name);
+        const detail = await withTimeout(flow.run({page, context, app, takeViolations, takePageErrors}), flowTimeout, flow.name);
         result.flows.push({name: flow.name, passed: true, elapsedMs: Date.now() - flowStarted, ...(detail ? {detail} : {})});
       } catch (error) {
         result.flows.push({name: flow.name, passed: false, elapsedMs: Date.now() - flowStarted, error: error.message});

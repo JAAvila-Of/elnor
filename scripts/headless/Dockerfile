@@ -2,7 +2,7 @@ FROM node:24-bookworm-slim@sha256:01d566e8d94d8c619591d78652babfccd3c6992a3dffa9
 
 ARG VSCODE_VERSION=1.145.3
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl xvfb xauth dbus-x11 \
+    ca-certificates curl python3 xvfb xauth dbus-x11 \
     libasound2 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 \
     libgtk-3-0 libnspr4 libnss3 libx11-xcb1 libxcomposite1 libxdamage1 \
     libxfixes3 libxkbcommon0 libxkbfile1 libxrandr2 libxss1 libxtst6 \
@@ -28,6 +28,8 @@ COPY --chown=node:node tests/ tests/
 COPY --chown=node:node examples/ examples/
 COPY --chown=node:node editors/ editors/
 COPY --chown=node:node benchmarks/ benchmarks/
+COPY --chown=node:node docs/ docs/
+COPY --chown=node:node schema/ schema/
 ENV VSCODE_EXECUTABLE=/opt/vscode/code
 ENV ELNOR_EDITOR_DEBUG_PORT=9222
 ENV npm_execpath=/usr/local/lib/node_modules/npm/bin/npm-cli.js

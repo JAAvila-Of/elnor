@@ -1,0 +1,8 @@
+{
+  "name": "elnor-typescript-plugin",
+  "version": "0.0.4",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "description": "TypeScript server plugin that resolves Surface (.eln) specifiers in TypeScript and JavaScript modules. Built by `npm run build:ts-plugin`.",
+  "main": "index.cjs"
+}

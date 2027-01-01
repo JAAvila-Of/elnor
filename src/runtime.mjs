@@ -376,8 +376,11 @@ export function createActionGroup(policy, readOwner, ownerScope, {capacity = 100
         retirement = new DOMException(`The action timed out after ${timeout} ms`, 'TimeoutError');
         record.value = {owner:currentOwner,outcome:{status:'error',error:retirement}};
         abort();
-        active.value = null;
-        startWaiting();
+        // An abort listener may already have started a replacement.
+        if (active.value === invocation) {
+          active.value = null;
+          startWaiting();
+        }
       }, timeout); };
       const fail = error => { record.value = {owner:currentOwner,outcome:{status:'error',error}}; };
       // Rejections delivered at ordinary suspensions belong to awaited work.
@@ -517,6 +520,21 @@ export function ariaBooleanBinding(node,name,read,owner){return effect(()=>setAr
 export function setDisabled(node,value){if(typeof value!=='boolean')throw new TypeError('ELN-DISABLED-TYPE: disabled must be a boolean');if(node.disabled!==value)node.disabled=value;}
 export function disabledBinding(node,read,owner){return effect(()=>setDisabled(node,read()),owner);}
 export function setClass(node,value){if(typeof value!=='string')throw new TypeError('ELN-CLASS-TYPE: DOM class must be a string');if(node.className!==value)node.className=value;}
+// The TypeScript brand helps authors. Validate again for JS callers and
+// reject a document base that would send an absolute path to another origin.
+export function linkBinding(node, read, owner) {
+  return effect(() => {
+    node.removeAttribute('href');
+    const value = read()?.href;
+    const doc = node.ownerDocument;
+    if (typeof value !== 'string' || !/^\/[a-z]+(?:\/[A-Za-z0-9_-]+)*(?:\?[a-z][A-Za-z0-9]*=[a-z]+(?:&[a-z][A-Za-z0-9]*=[a-z]+)*)?$/.test(value)
+        || (doc && new URL(value, doc.baseURI).origin !== doc.location?.origin)) {
+      throw Error('Expected a local page destination');
+    }
+    node.setAttribute('href', value);
+  }, owner);
+}
+
 export function classBinding(node,read,owner){return effect(()=>setClass(node,read()),owner);}
 export function element(parent,tag,className=null){
   const node=document.createElement(tag);
@@ -550,12 +568,17 @@ export function literalText(parent,tag,value,owner){
   literalCaption(content,value,owner);
   return node;
 }
+// Keep click cleanup outside the caption's closure environment. Once a
+// caption stops tracking cells, its reader can be collected before unmount.
+function listenClick(node,run,owner){
+  node.addEventListener('click',run);
+  ownNative(owner,()=>node.removeEventListener('click',run));
+}
 export function literalButton(parent,value,run,owner){
   const node=element(parent,'button'); node.type='button';
   const content=document.createTextNode('');node.append(content);
   literalCaption(content,value,owner);
-  node.addEventListener('click',run);
-  ownNative(owner,()=>node.removeEventListener('click',run));
+  listenClick(node,run,owner);
   return node;
 }
 export function text(parent,tag,read,owner){
@@ -568,8 +591,7 @@ export function button(parent,read,run,owner){
   const node=element(parent,'button'); node.type='button';
   const content=document.createTextNode('');node.append(content);
   effect(()=>{const value=String(read() ?? '');if(content.nodeValue!==value)content.nodeValue=value;},owner);
-  node.addEventListener('click',run);
-  ownNative(owner,()=>node.removeEventListener('click',run));
+  listenClick(node,run,owner);
   return node;
 }
 // Shared by both renderers: focus the first enabled invalid field of a form
@@ -742,7 +764,7 @@ export function when(parent,read,build,owner){
 }
 // Indices in the longest increasing subsequence already have the right relative
 // order. Keep their DOM groups attached; only new/displaced groups need moving.
-function orderedRows(rows){
+function orderedRows(rows,container){
   const tails=[],previous=new Int32Array(rows.length);previous.fill(-1);
   for(let i=0;i<rows.length;i++){
     if(rows[i].index<0)continue;
@@ -752,7 +774,25 @@ function orderedRows(rows){
   }
   const stable=new Set();
   for(let i=tails.at(-1)??-1;i>=0;i=previous[i])stable.add(i);
-  return stable;
+  // Moving an existing subtree with insertBefore interrupts focus even if
+  // the same nodes are reinserted. Only inspect rows that would move.
+  const focused=container.getRootNode?.().activeElement;
+  if(focused && container.contains(focused)){
+    for(let i=0;i<rows.length;i++){
+      if(rows[i].index<0 || stable.has(i))continue;
+      const root=rows[i].nodes.find(node=>node.contains(focused));
+      if(!root)continue;
+      if(typeof container.moveBefore==='function')return {stable,focusedRoot:root};
+      // Keep the focused row in place. Only rows crossing it must leave
+      // the increasing subsequence. Never simulate continuity with focus().
+      for(const j of stable){
+        if((j<i)!==(rows[j].index<rows[i].index))stable.delete(j);
+      }
+      stable.add(i);
+      break;
+    }
+  }
+  return {stable,focusedRoot:null};
 }
 // The compiler supplies exclusivity only for an each that occupies a fresh
 // container by itself. Verify actual roots and native-only cleanup as well:
@@ -840,12 +880,20 @@ export function repeat(parent,read,key,build,owner,exclusive=false,detached=fals
         order.push(row);
       }
       for(const [id,row] of rows)if(!next.has(id)){clearPart(row);if(!active)return;}
-      const stable=increasing?null:orderedRows(order);
+      const plan=increasing?null:orderedRows(order,end.parentNode);
       let anchor=end;
       for(let i=order.length-1;i>=0;i--){
         const row=order[i];
-        if(row.index<0||(stable&&!stable.has(i))){
-          const moving=row.nodes;row.moving=moving;for(let j=moving.length-1;j>=0;j--){const node=moving[j];end.parentNode.insertBefore(node,anchor);anchor=node;}row.moving=null;
+        if(row.index<0||(plan&&!plan.stable.has(i))){
+          const moving=row.nodes;
+          row.moving=moving;
+          for(let j=moving.length-1;j>=0;j--){
+            const node=moving[j];
+            if(node===plan?.focusedRoot)end.parentNode.moveBefore(node,anchor);
+            else end.parentNode.insertBefore(node,anchor);
+            anchor=node;
+          }
+          row.moving=null;
         }else if(row.nodes.length)anchor=row.nodes[0];
       }
       for(let i=0;i<order.length;i++)order[i].index=i;
@@ -918,7 +966,7 @@ export function cancelRegionJob(job){pending.delete(job);}
 
 export function regionContextClear(){return current===null;}
 
-export function regionOrderedRows(rows){return orderedRows(rows);}
+export function regionOrderedRows(rows,container){return orderedRows(rows,container);}
 export function regionRangeNodes(start,end){
  if(!start?.parentNode||start.parentNode!==end?.parentNode)return [];
  const nodes=[];for(let node=start;node;node=node.nextSibling){nodes.push(node);if(node===end)return nodes;}return [];

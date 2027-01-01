@@ -15,6 +15,32 @@ graph or `tsconfig.json` integration.
   for `.ts`, `.tsx`, `.mts` and `.cts` files invalidate the workspace epoch.
   Notifications under `node_modules`, `dist`, `.git`, `.elnor` and
   `.elnor-authoring-output` are ignored. External workspace paths are excluded.
+- A `package.json` decides how a bare import classifies (a component library's
+  entry and version, an ordinary package's Surface files, the application's
+  own name), so an edit to one alone invalidates too
+  ([component libraries](COMPONENT-LIBRARIES-DESIGN.md#ordinary-packages-and-surface-files)).
+  The workspace's manifests are watched with its files. So is every other
+  path the classification read or looked for (the candidates of TypeScript's
+  and Elnor's package resolution, the runtime file an ordinary package's
+  import runs at, the files a walk for Surface files read), and every
+  library file the service read: the language service publishes them
+  (`classificationInputs`), and each one the workspace's recursive watchers
+  do not reach (under `node_modules`, which `files.watcherExclude` skips, or
+  outside the workspace) gets a watcher of its own file, which no exclusion
+  skips. A path no longer published at the next disk revision loses its
+  watcher. `invalidateDisk` accepts any absolute path, and on every call reads
+  again the Surface files discovery loaded from disk that no editor view owns,
+  such as a library's. Elnor's TypeScript server plugin watches the same
+  paths through the server host, asks for diagnostics again when a decision
+  changes, and decides every ordinary package's import again at the next
+  request when any of them changed (by modification time and size).
+- The Surface worker selects declarations for each entry's project. It
+  publishes the path of that project's `elnor.json`, even when absent,
+  and the declaration files and package resolution inputs for its `types`
+  list. The adapter watches these paths through `classificationInputs`.
+  A disk notification discards cached declaration lists while preserving
+  open buffers. This also covers a declaration package redirecting its
+  `types` field to another file.
 - The synchronous engine exposes `invalidateDisk(file)`. The async client forwards
   it as a mutation and rejects pending queries as stale. Previously issued
   snapshots and rename plans become invalid. Startup/restart reads current disk

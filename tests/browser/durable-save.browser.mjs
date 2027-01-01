@@ -10,7 +10,7 @@ import {close, createSite, ensure, examples, hostCsp, listen, root, temporaryDir
 
 const home = path.join(examples, 'durable-save');
 const python = process.env.ELNOR_TEST_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3');
-const csp = hostCsp({connect: "'self'"});
+const csp = hostCsp({connectSelf: true});
 
 function buildSite(work) {
   const site = path.join(work, 'site');
@@ -54,8 +54,9 @@ function forwardIntents(state) {
       answer = await fetch(state.provider.url + pathname.slice('/api'.length),
         {method: request.method, headers: forwarded, body: request.method === 'PUT' ? Buffer.concat(chunks) : undefined});
     } catch {
-      // The provider dropped the connection or is stopped: the page sees a lost reply.
-      response.destroy();
+      // The provider dropped the connection or is stopped: the page sees a lost
+      // reply. Destroying the socket closes it in Node and in Bun alike.
+      response.socket.destroy();
       return;
     }
     response.writeHead(answer.status, {...headers, 'Content-Type': 'application/json'});
